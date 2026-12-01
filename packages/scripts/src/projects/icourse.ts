@@ -1,6 +1,6 @@
 import { $, OCSWorker, RemotePage } from '@ocsjs/core';
 import { $message, Project, Script, $ui, $store } from 'easy-us';
-import { CommonWorkOptions, playMedia } from '../utils';
+import { $msgwc, CommonWorkOptions, playMedia } from '../utils';
 import { createSteps } from '../utils/ui';
 import { CommonProject } from './common';
 import {
@@ -14,12 +14,9 @@ import { $console, BackgroundProject } from './background';
 import { $playwright } from '../utils/app';
 import { waitForElement, waitForMedia, waitFor } from '../utils/study';
 import { playbackRate, volume } from '../utils/configs';
+import { readSpeed, discussionStrategy, enableChapterTest, icourseStudyCenterConfigs } from '../utils/icourse.configs';
+import { migrateIcourseStudyConfigs, icourseStudyNamespace } from '../utils/config-migrate';
 import { $render } from '../utils/render';
-
-const $msg_and_log = (type: 'info' | 'warn' | 'error', msg: string) => {
-	$message[type](msg);
-	$console[type](msg);
-};
 
 const state = {
 	currentMedia: undefined as HTMLMediaElement | undefined,
@@ -52,6 +49,12 @@ export const ICourseProject = Project.create({
 					for (const key in ICourseProject.scripts) {
 						if (Object.prototype.hasOwnProperty.call(ICourseProject.scripts, key)) {
 							const script = (ICourseProject.scripts as any)[key] as Script;
+							// 仅调度实现了 main 方法的脚本：
+							// study-center 与 study 共用命名空间，cfg.runAtHash 可能读到 study 已存储的值，
+							// 若不校验 main 会导致调度器匹配到设置中心后中断，真正的学习脚本无法运行
+							if (typeof script.methods?.main !== 'function') {
+								continue;
+							}
 							const runAtHash = Array.isArray(script.cfg.runAtHash) ? script.cfg.runAtHash : [script.cfg.runAtHash];
 							if (runAtHash.length && runAtHash.some((h) => state.currentUrlHash.includes(h))) {
 								if (state.currentRunningScriptName !== script.name) {
@@ -94,53 +97,50 @@ export const ICourseProject = Project.create({
 				};
 			}
 		}),
+		/**
+		 * 中国大学MOOC学习设置中心。
+		 *
+		 * 作为旧版学习脚本与新版智慧慕课的唯一可见入口，集中展示统一的使用提示与学习配置。
+		 * 实际的学习逻辑仍由下方被 hideInPanel 的两个学习脚本处理。
+		 */
+		'study-center': new Script({
+			name: '🖥️ 学习设置',
+			matches: [
+				['MOOC学习页面', 'icourse163.org/learn'],
+				['SPOC学习页面', 'icourse163.org/spoc/learn'],
+				['新智慧慕课学习页面', '/mooc/learn']
+			],
+			namespace: icourseStudyNamespace,
+			configs: icourseStudyCenterConfigs,
+			oncomplete() {
+				// 迁移旧命名空间配置
+				migrateIcourseStudyConfigs();
+				// 置顶设置中心，作为用户主要交互入口
+				BackgroundProject.scripts.render.methods.pin(this);
+			}
+		}),
 		study: new Script({
 			name: '🖥️ 学习脚本',
+			hideInPanel: true,
 			// 添加版本号是因为只有 notes 会强制更新，其他配置项不会，如果需要修改 runAtHash ，需要更新版本号
-			namespace: 'icourse.study-v1',
+			namespace: icourseStudyNamespace,
 			matches: [
 				['MOOC作业页面', 'icourse163.org/learn'],
 				['SPOC作业页面', 'icourse163.org/spoc/learn']
 			],
 			configs: {
-				notes: {
-					defaultValue: $ui.notes([
-						'请勿在使用过程中最小化浏览器',
-						'自动讨论默认关闭，如需开启请在下方设置中设置',
-						'作业请完成课程后手动进入'
-					]).outerHTML
-				},
 				runAtHash: {
 					defaultValue: '/learn/content?type=detail'
 				},
 				playbackRate: playbackRate,
 				volume: volume,
-				readSpeed: {
-					label: 'PPT翻阅速度（秒）',
-					attrs: { type: 'number', step: '1', min: '1', max: '10' },
-					defaultValue: 1
-				},
-				discussionStrategy: {
-					label: '讨论自动回复方式',
-					tag: 'select',
-					defaultValue: 'not-reply' as 'not-reply' | 'max-show-up' | 'max-fav' | 'use-newest',
-					options: [
-						['not-reply', '不讨论回复'],
-						['max-show-up', '获取出现最多的评论进行回复'],
-						['max-fav', '获取最多点赞的评论进行回复'],
-						['use-newest', '获取最新的评论进行回复']
-					]
-				},
-				enableChapterTest: {
-					label: '随堂测验自动答题',
-					attrs: {
-						type: 'checkbox',
-						title: '是否开启随堂测验自动答题，默认关闭，测试时只需点击即可完成测验，但这里保留选项防止需要开启。'
-					},
-					defaultValue: false
-				}
+				readSpeed,
+				discussionStrategy,
+				enableChapterTest
 			},
 			oncomplete() {
+				// 迁移旧命名空间下的用户配置到统一的 icourse.study 命名空间（幂等，可安全重复调用）
+				migrateIcourseStudyConfigs();
 				this.onConfigChange('playbackRate', (playbackRate) => {
 					state.currentMedia && (state.currentMedia.playbackRate = parseFloat(playbackRate.toString()));
 				});
@@ -167,7 +167,7 @@ export const ICourseProject = Project.create({
 								const question = document.querySelector('.u-questionItem');
 								const media = document.querySelector('video,audio');
 								if (question && media) {
-									$msg_and_log('info', '检测到视频弹窗测验，开始答题');
+									$msgwc.info('检测到视频弹窗测验，开始答题');
 									await new Promise<void>((resolve) => {
 										ICourseProject.scripts.work.methods.start('chapter-test', canRun, (worker) => {
 											console.log('worker', worker);
@@ -179,7 +179,7 @@ export const ICourseProject = Project.create({
 									await $.sleep(1000);
 									// 点击继续学习
 									await remotePage.click('.j-unitctBox .u-btn-default.j-continue');
-									$msg_and_log('info', '测验完成');
+									$msgwc.info('测验完成');
 								}
 								handleVideoTest();
 							}, 3000);
@@ -191,7 +191,7 @@ export const ICourseProject = Project.create({
 							const currentUnitItem = document.querySelector('.j-unitslist  li.current');
 							const unitName = currentUnitItem?.querySelector('.unit-name')?.textContent;
 
-							$msg_and_log('info', `正在学习：${lessonName || ''} - ${unitName || ''}`);
+							$msgwc.info(`正在学习：${lessonName || ''} - ${unitName || ''}`);
 
 							const isJob = (iconName: string) => currentUnitItem?.querySelector(`[class*=${iconName}]`);
 
@@ -200,15 +200,15 @@ export const ICourseProject = Project.create({
 							if (isJob('u-icon-video')) {
 								await waitForElement('video, audio');
 								await watchMedia(this.cfg.playbackRate, this.cfg.volume);
-								$msg_and_log('info', '视频学习完成');
+								$msgwc.info('视频学习完成');
 							} else if (isJob('u-icon-doc')) {
 								await waitForElement('.ux-pdf-reader');
 								await readPPT(remotePage, this.cfg.readSpeed);
-								$msg_and_log('info', 'PPT完成');
+								$msgwc.info('PPT完成');
 							} else if (isJob('u-icon-discuss')) {
 								await waitForElement('.j-reply-all');
 								await discussion(remotePage, this.cfg.discussionStrategy);
-								$msg_and_log('info', '讨论完成');
+								$msgwc.info('讨论完成');
 							} else if (isJob('u-icon-test')) {
 								const replay = await waitForElement('.j-replay');
 								if (replay?.style.display === 'none') {
@@ -222,26 +222,23 @@ export const ICourseProject = Project.create({
 											});
 										});
 
-										$msg_and_log('info', '测验完成');
+										$msgwc.info('测验完成');
 									} else {
-										$msg_and_log(
-											'warn',
-											'随堂测验自动答题功能已关闭（上方菜单栏-中国大学MOOC-学习脚本中开启），即将跳过。'
-										);
+										$msgwc.warn('随堂测验自动答题功能已关闭（上方菜单栏-中国大学MOOC-学习脚本中开启），即将跳过。');
 									}
 								} else {
-									$msg_and_log('info', '随堂测验已完成，即将跳过。');
+									$msgwc.info('随堂测验已完成，即将跳过。');
 								}
 							} else if (isJob('u-icon-text')) {
 								const key = 'text-job-reload';
 								if ((await $store.getTab(key)) === '1') {
 									$store.setTab(key, '0');
-									$msg_and_log('info', '文档已完成，即将跳过。');
+									$msgwc.info('文档已完成，即将跳过。');
 								} else {
 									// 需要刷新才能完成富文本文档任务点
 									$store.setTab(key, '1');
 									// 文档无需处理
-									$msg_and_log('info', '文档无需处理，将在刷新完成后跳过。');
+									$msgwc.info('文档无需处理，将在刷新完成后跳过。');
 									await $.sleep(3000);
 									window.location.reload();
 									return;
@@ -255,9 +252,9 @@ export const ICourseProject = Project.create({
 							// 跳转下一章，然后通过URL变化，调度器会重新执行此 main 函数
 							if (canRun()) {
 								if (hasJob) {
-									$msg_and_log('info', '准备跳转下一章');
+									$msgwc.info('准备跳转下一章');
 								} else {
-									$msg_and_log('warn', '未找到学习内容，或者此章节不支持自动学习！即将跳过本章节');
+									$msgwc.warn('未找到学习内容，或者此章节不支持自动学习！即将跳过本章节');
 								}
 								await gotoNextJob();
 							}
@@ -357,48 +354,25 @@ export const ICourseProject = Project.create({
 		}),
 		study_v2: new Script({
 			name: '🖥️ 智慧慕课',
+			hideInPanel: true,
 			matches: [['新智慧慕课', '/mooc/learn']],
-			namespace: 'icourse.study-v2',
+			namespace: icourseStudyNamespace,
 			configs: {
-				notes: {
-					defaultValue: $ui.notes([
-						'请勿在使用过程中最小化浏览器',
-						'自动讨论默认关闭，如需开启请在下方设置中设置',
-						'作业请完成课程后手动进入'
-					]).outerHTML
-				},
 				playbackRate: playbackRate,
 				volume: volume,
-				readSpeed: {
-					label: 'PPT翻阅速度（秒）',
-					attrs: { type: 'number', step: '1', min: '1', max: '10' },
-					defaultValue: 1
-				},
-				discussionStrategy: {
-					label: '讨论自动回复方式',
-					tag: 'select',
-					defaultValue: 'random' as 'not-reply' | 'random' | 'max-show-up' | 'max-fav' | 'use-newest',
-					options: [
-						['not-reply', '不讨论回复'],
-						['random', '随机抽取评论区的内容进行回复'],
-						['max-show-up', '获取出现最多的评论进行回复'],
-						['max-fav', '获取最多点赞的评论进行回复'],
-						['use-newest', '获取最新的评论进行回复']
-					]
-				},
-				enableChapterTest: {
-					label: '随堂测验自动答题',
-					attrs: {
-						type: 'checkbox',
-						title: '是否开启随堂测验自动答题，默认关闭，测试时只需点击即可完成测验，但这里保留选项防止需要开启。'
-					},
-					defaultValue: false
-				}
+				readSpeed,
+				discussionStrategy,
+				enableChapterTest
 			},
 			methods() {
 				return {
 					waitForV2PageLoaded: () => waitForElement('[data-page-state="loaded"]'),
 					main: async () => {
+						this.onConfigChange('playbackRate', (playbackRate) => {
+							state.currentMedia && (state.currentMedia.playbackRate = parseFloat(playbackRate.toString()));
+						});
+						this.onConfigChange('volume', (v) => state.currentMedia && (state.currentMedia.volume = v));
+
 						// 加载后将 section 元素作为界面标记，如果用户此时切换小节，可以使用 section 元素是否存在进行判断能否运行，如果不存在则停止运行防止多个 onhistorychange 并行代码冲突
 						const section = await waitForElement('.learn-courseware-panel');
 						const canRun = () => section?.isConnected;
@@ -446,7 +420,7 @@ export const ICourseProject = Project.create({
 								const hasJobs = jobs.every((job) => job);
 								const [isVideoJob, isPdfJob, isDiscussionJob, isQuizJob] = jobs;
 								if (hasJobs) {
-									$msg_and_log('info', `正在学习：${lessonName || ''} - ${unitName || ''}`);
+									$msgwc.info(`正在学习：${lessonName || ''} - ${unitName || ''}`);
 								}
 								if (isVideoJob) {
 									await waitForElement('video, audio');
@@ -468,7 +442,7 @@ export const ICourseProject = Project.create({
 
 								if (isQuizJob) {
 									await waitForElement('.lesson-quiz-question-rich-text');
-									$msg_and_log('info', '开始答题');
+									$msgwc.info('开始答题');
 
 									if (this.cfg.enableChapterTest) {
 										await new Promise<void>((resolve) => {
@@ -487,7 +461,7 @@ export const ICourseProject = Project.create({
 													});
 													const interval = setInterval(() => {
 														if (canRun() === false) {
-															$msg_and_log('warn', '检测到页面切换，无法继续答题，将关闭自动答题。');
+															$msgwc.warn('检测到页面切换，无法继续答题，将关闭自动答题。');
 															clearInterval(interval);
 															worker.emit('close');
 														}
@@ -498,12 +472,9 @@ export const ICourseProject = Project.create({
 											});
 										});
 
-										$msg_and_log('info', '测验完成');
+										$msgwc.info('测验完成');
 									} else {
-										$msg_and_log(
-											'warn',
-											'随堂测验自动答题功能已关闭（上方菜单栏-中国大学MOOC-学习脚本中开启），即将跳过。'
-										);
+										$msgwc.warn('随堂测验自动答题功能已关闭（上方菜单栏-中国大学MOOC-学习脚本中开启），即将跳过。');
 									}
 
 									return $message.info('答题完成，准备跳转下一章');
@@ -589,6 +560,8 @@ export const ICourseProject = Project.create({
 				}
 			},
 			async oncomplete() {
+				// 迁移旧命名空间下的用户配置到统一的 icourse.study 命名空间（幂等，可安全重复调用）
+				migrateIcourseStudyConfigs();
 				// 等待界面加载
 				await this.methods.waitForV2PageLoaded();
 				// 课件首页
@@ -645,7 +618,7 @@ export const ICourseProject = Project.create({
 					BackgroundProject.scripts.render.methods.pin(this);
 					BackgroundProject.scripts.render.methods.normal();
 
-					$msg_and_log('info', '开始答题');
+					$msgwc.info('开始答题');
 					commonWork({
 						mount_script: this,
 						workerProvider: (opts) => {
@@ -655,7 +628,7 @@ export const ICourseProject = Project.create({
 							});
 							const interval = setInterval(() => {
 								if (canRun() === false) {
-									$msg_and_log('warn', '检测到页面切换，无法继续答题，将关闭自动答题。');
+									$msgwc.warn('检测到页面切换，无法继续答题，将关闭自动答题。');
 									clearInterval(interval);
 									worker.emit('close');
 								}
@@ -844,7 +817,7 @@ function workAndExam(
 				return;
 			}
 			if (type === 'chapter-test') {
-				$msg_and_log('info', `答题完成，将等待 ${stopSecondWhenFinish} 秒后进行保存或提交。`);
+				$msgwc.info(`答题完成，将等待 ${stopSecondWhenFinish} 秒后进行保存或提交。`);
 				await $.sleep(stopSecondWhenFinish * 1000);
 				if (worker.isClose) {
 					return;
@@ -873,7 +846,7 @@ function workAndExam(
 							if (sumbit) {
 								await rp.click(sumbit);
 							} else {
-								$msg_and_log('warn', '没有找到提交按钮，将跳过提交。');
+								$msgwc.warn('没有找到提交按钮，将跳过提交。');
 							}
 						}
 					}
@@ -980,7 +953,7 @@ function chapter_v2(
 			if (worker.isClose) {
 				return;
 			}
-			$msg_and_log('info', `答题完成，将等待 ${stopSecondWhenFinish} 秒后进行保存或提交。`);
+			$msgwc.info(`答题完成，将等待 ${stopSecondWhenFinish} 秒后进行保存或提交。`);
 			await $.sleep(stopSecondWhenFinish * 1000);
 			if (worker.isClose) {
 				return;
@@ -1011,7 +984,7 @@ function chapter_v2(
 						if (sumbit) {
 							await rp.click(sumbit);
 						} else {
-							$msg_and_log('warn', '没有找到提交按钮，将跳过提交。');
+							$msgwc.warn('没有找到提交按钮，将跳过提交。');
 						}
 					}
 				}
@@ -1067,7 +1040,7 @@ async function readPPT(remotePage: RemotePage, readSpeed: number) {
 			if (next) {
 				await remotePage.click(next);
 			} else {
-				$msg_and_log('error', '未找到PPT的下一页按钮！');
+				$msgwc.error('未找到PPT的下一页按钮！');
 				return;
 			}
 			await $.sleep(readSpeed * 1000);
@@ -1088,7 +1061,7 @@ async function readPPT_v2(remotePage: RemotePage, readSpeed: number) {
 			if (next) {
 				await remotePage.click(next);
 			} else {
-				$msg_and_log('error', '未找到PPT的下一页按钮！');
+				$msgwc.error('未找到PPT的下一页按钮！');
 				return;
 			}
 			await $.sleep(readSpeed * 1000);
@@ -1101,7 +1074,7 @@ async function discussion(
 	discussionStrategy: typeof ICourseProject.scripts.study.cfg.discussionStrategy
 ) {
 	if (discussionStrategy === 'not-reply') {
-		return $msg_and_log('warn', '讨论自动回复功能已关闭（上方菜单栏-中国大学MOOC-学习脚本中开启）。');
+		return $msgwc.warn('讨论自动回复功能已关闭（上方菜单栏-中国大学MOOC-学习脚本中开启）。');
 	}
 
 	let res = '';
@@ -1114,7 +1087,7 @@ async function discussion(
 		}
 		const content = [...mapping.entries()].sort((a, b) => b[1] - a[1])?.[0]?.[0];
 		if (!content) {
-			$msg_and_log('error', '读取出现最多评论失败！');
+			$msgwc.error('读取出现最多评论失败！');
 		}
 		res = content;
 	} else if (discussionStrategy === 'max-fav') {
@@ -1130,13 +1103,20 @@ async function discussion(
 		}
 		const content = maxEl?.querySelector('.j-content')?.textContent || '';
 		if (!content) {
-			$msg_and_log('error', '读取最多点赞评论失败！');
+			$msgwc.error('读取最多点赞评论失败！');
+		}
+		res = content;
+	} else if (discussionStrategy === 'random') {
+		const list = Array.from(document.querySelectorAll('.j-reply-all .f-pr .j-content'));
+		const content = list[Math.floor(Math.random() * list.length)]?.textContent || '';
+		if (!content) {
+			$msgwc.error('读取随机评论失败！');
 		}
 		res = content;
 	} else if (discussionStrategy === 'use-newest') {
 		const content = document.querySelector('.j-reply-all .f-pr .first .j-content')?.textContent || '';
 		if (!content) {
-			$msg_and_log('error', '读取最新评论失败！');
+			$msgwc.error('读取最新评论失败！');
 		}
 		res = content;
 	}
@@ -1150,11 +1130,11 @@ async function discussion(
 			await remotePage.click(submit);
 			$message.info('提交回复成功！');
 		} else {
-			$msg_and_log('error', '获取提交按钮失败！');
+			$msgwc.error('获取提交按钮失败！');
 		}
 		await $.sleep(2000);
 	} else {
-		$msg_and_log('error', '获取评论输入框失败！');
+		$msgwc.error('获取评论输入框失败！');
 	}
 }
 
@@ -1163,7 +1143,7 @@ async function discussion_v2(
 	discussionStrategy: typeof ICourseProject.scripts.study_v2.cfg.discussionStrategy
 ) {
 	if (discussionStrategy === 'not-reply') {
-		return $msg_and_log('warn', '讨论自动回复功能已关闭（上方菜单栏-中国大学MOOC-学习脚本中开启）。');
+		return $msgwc.warn('讨论自动回复功能已关闭（上方菜单栏-中国大学MOOC-学习脚本中开启）。');
 	}
 
 	let res = '';
@@ -1175,7 +1155,7 @@ async function discussion_v2(
 		}
 		const content = [...mapping.entries()].sort((a, b) => b[1] - a[1])?.[0]?.[0];
 		if (!content) {
-			$msg_and_log('error', '读取出现最多评论失败！');
+			$msgwc.error('读取出现最多评论失败！');
 		}
 		res = content;
 	} else if (discussionStrategy === 'max-fav') {
@@ -1191,19 +1171,19 @@ async function discussion_v2(
 		}
 		const content = maxEl?.querySelector('p.whitespace-pre-wrap')?.textContent || '';
 		if (!content) {
-			$msg_and_log('error', '读取最多点赞评论失败！');
+			$msgwc.error('读取最多点赞评论失败！');
 		}
 		res = content;
 	} else if (discussionStrategy === 'random') {
 		const content = text_list[Math.floor(Math.random() * text_list.length)].textContent || '';
 		if (!content) {
-			$msg_and_log('error', '读取随机评论失败！');
+			$msgwc.error('读取随机评论失败！');
 		}
 		res = content;
 	} else if (discussionStrategy === 'use-newest') {
 		const content = text_list[0].textContent || '';
 		if (!content) {
-			$msg_and_log('error', '读取最新评论失败！');
+			$msgwc.error('读取最新评论失败！');
 		}
 		res = content;
 	}
@@ -1217,11 +1197,11 @@ async function discussion_v2(
 			await remotePage.click(submit);
 			$message.info('提交回复成功！');
 		} else {
-			$msg_and_log('error', '获取提交按钮失败！');
+			$msgwc.error('获取提交按钮失败！');
 		}
 		await $.sleep(2000);
 	} else {
-		$msg_and_log('error', '获取评论输入框失败！');
+		$msgwc.error('获取评论输入框失败！');
 	}
 }
 
