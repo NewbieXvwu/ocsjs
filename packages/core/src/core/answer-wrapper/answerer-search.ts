@@ -79,6 +79,21 @@ export function isOpenCodeGoEndpoint(url: string) {
 	return /^https:\/\/opencode\.ai\/(?:inference\/go\/openai|zen\/go)\/v1\//i.test(String(url || ''));
 }
 
+/** 官方 Anthropic Messages 端点（支持服务端 web_search 工具） */
+export function isOfficialAnthropicEndpoint(url: string) {
+	return /^https:\/\/api\.anthropic\.com\/v1\/messages(?:\?|$)/i.test(String(url || ''));
+}
+
+/** OpenRouter 的 Responses 端点（支持 openrouter:web_search 服务端工具） */
+export function isOpenRouterResponsesEndpoint(url: string) {
+	return /^https:\/\/openrouter\.ai\/api\/v1\/responses(?:\?|$)/i.test(String(url || ''));
+}
+
+/** OpenRouter 的 Chat Completions 端点（通过 web plugin 使用厂商原生搜索） */
+export function isOpenRouterChatEndpoint(url: string) {
+	return /^https:\/\/openrouter\.ai\/api\/v1\/chat\/completions(?:\?|$)/i.test(String(url || ''));
+}
+
 function createUuid() {
 	const cryptoObject = (globalThis as any).crypto;
 	if (cryptoObject && typeof cryptoObject.randomUUID === 'function') {
@@ -242,6 +257,26 @@ function appendGeminiSystemInstruction(data: any, guidance: string) {
 	return { ...data, systemInstruction: { parts: [{ text: guidance }] } };
 }
 
+/** Anthropic 的 system 既可以是字符串，也可以是文本块数组 */
+function appendAnthropicSystem(data: any, guidance: string) {
+	const current = data.system;
+	if (typeof current === 'string') {
+		if (current.includes(guidance)) return data;
+		return { ...data, system: current ? `${current}\n\n${guidance}` : guidance };
+	}
+	if (Array.isArray(current)) {
+		if (
+			current.some(
+				(block: any) => block?.type === 'text' && typeof block.text === 'string' && block.text.includes(guidance)
+			)
+		) {
+			return data;
+		}
+		return { ...data, system: [...current, { type: 'text', text: guidance }] };
+	}
+	return { ...data, system: guidance };
+}
+
 /** 官方端点的内置搜索工具注入 */
 export function applyBuiltinSearch(endpoint: string, data: any) {
 	if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
@@ -266,6 +301,30 @@ export function applyBuiltinSearch(endpoint: string, data: any) {
 		}
 		return appendGeminiSystemInstruction({ ...data, tools }, ANSWERER_SEARCH_USAGE_GUIDANCE);
 	}
+	if (isOfficialAnthropicEndpoint(endpoint)) {
+		const tools = Array.isArray(data.tools) ? data.tools.slice() : [];
+		if (!tools.some((tool: any) => tool?.type === 'web_search_20250305' || tool?.type === 'web_search_20260209')) {
+			// max_uses 由 Anthropic 服务端执行，5 次足够覆盖一道题的核查需求
+			tools.push({ type: 'web_search_20250305', name: 'web_search', max_uses: 5 });
+		}
+		return appendAnthropicSystem({ ...data, tools }, ANSWERER_SEARCH_USAGE_GUIDANCE);
+	}
+	if (isOpenRouterResponsesEndpoint(endpoint)) {
+		const tools = Array.isArray(data.tools) ? data.tools.slice() : [];
+		if (!tools.some((tool: any) => tool?.type === 'openrouter:web_search')) {
+			// engine:native 让 OpenRouter 把搜索交给模型厂商自己执行；
+			// 没有原生搜索的模型由 OpenRouter 回退到 Exa。
+			tools.push({ type: 'openrouter:web_search', parameters: { engine: 'native', max_uses: 5 } });
+		}
+		return appendInstructions({ ...data, tools }, ANSWERER_SEARCH_USAGE_GUIDANCE);
+	}
+	if (isOpenRouterChatEndpoint(endpoint)) {
+		const plugins = Array.isArray(data.plugins) ? data.plugins.slice() : [];
+		if (!plugins.some((plugin: any) => plugin?.id === 'web')) {
+			plugins.push({ id: 'web', engine: 'native' });
+		}
+		return { ...data, plugins };
+	}
 	return data;
 }
 
@@ -284,7 +343,78 @@ const ANSWERER_SEARCH_TOOL_DESCRIPTION =
 
 /** 内置搜索工具由服务商定义，额外在系统提示中补充使用时机 */
 const ANSWERER_SEARCH_USAGE_GUIDANCE =
-	'搜索策略：遇到实时信息、具体事实或数据、法规与安全操作规程（如实验室安全操作指南）、机构或地区性规定、你不确定或可能过时的知识时，先使用搜索工具核实；纯数学计算、公式推导、逻辑或编程题、翻译润色，以及仅凭题干和选项即可确定答案的题目不要搜索。不要重复搜索同一关键词，搜索后结合题目作答。';
+	'搜索策略：先判断自己是否确定答案。只有当你确实没有把握、或题目涉及实时信息、具体事实与数据、法规与安全操作规程、机构或地区性规定、你不熟悉或可能过时的知识时，才先搜索核实，不要凭记忆猜测；如果你已经确定答案（例如纯数学计算、公式推导、逻辑或编程题、翻译润色，以及仅凭题干和选项就能确定的题目），直接作答，不要为了确认而搜索。搜索结果不足或互相矛盾时，换关键词再搜，最多 4 轮；不要重复搜索同一关键词。';
+
+export interface NativeSearchDiagnostics {
+	/** 服务端实际执行的搜索关键词（部分厂商不返回关键词） */
+	queries: string[];
+	/** 返回的来源链接数量 */
+	sources: number;
+}
+
+/**
+ * 从内置搜索的响应中读取“搜了几轮、搜了什么”。
+ *
+ * 内置搜索由厂商在服务端执行，客户端拿不到工具调用参数，只能从响应里反推：
+ * - OpenAI / DeepSeek / OpenRouter Responses：output[] 里的 web_search_call.action.query
+ * - Anthropic：content[] 里的 server_tool_use(name=web_search).input.query
+ * - Gemini：groundingMetadata.webSearchQueries
+ * - OpenRouter Chat：message.annotations 中的 url_citation
+ */
+export function readNativeSearchDiagnostics(endpoint: string, response: any): NativeSearchDiagnostics {
+	const queries: string[] = [];
+	let sources = 0;
+	const addQuery = (value: any) => {
+		if (typeof value !== 'string') return;
+		const query = value.trim();
+		if (query && !queries.includes(query)) queries.push(query);
+	};
+	try {
+		if (isOfficialAnthropicEndpoint(endpoint)) {
+			const content = Array.isArray(response?.content) ? response.content : [];
+			for (const item of content) {
+				if (item?.type === 'server_tool_use' && item?.name === 'web_search') {
+					addQuery(item?.input?.query);
+				}
+				if (item?.type === 'web_search_tool_result' && Array.isArray(item?.content)) {
+					sources += item.content.length;
+				}
+			}
+			return { queries, sources };
+		}
+		if (isOfficialGeminiEndpoint(endpoint)) {
+			const metadata = response?.candidates?.[0]?.groundingMetadata;
+			const webQueries = Array.isArray(metadata?.webSearchQueries) ? metadata.webSearchQueries : [];
+			webQueries.forEach(addQuery);
+			const chunks = Array.isArray(metadata?.groundingChunks) ? metadata.groundingChunks : [];
+			sources += chunks.filter((chunk: any) => chunk?.web?.uri).length;
+			return { queries, sources };
+		}
+		if (isOpenRouterChatEndpoint(endpoint)) {
+			const annotations = response?.choices?.[0]?.message?.annotations;
+			if (Array.isArray(annotations)) {
+				sources += annotations.filter((item: any) => item?.type === 'url_citation').length;
+			}
+			return { queries, sources };
+		}
+		const output = Array.isArray(response?.output) ? response.output : [];
+		for (const item of output) {
+			if (item?.type === 'web_search_call') {
+				addQuery(item?.action?.query);
+			}
+			if (item?.type === 'message' && Array.isArray(item?.content)) {
+				for (const block of item.content) {
+					if (Array.isArray(block?.annotations)) {
+						sources += block.annotations.filter((annotation: any) => annotation?.type === 'url_citation').length;
+					}
+				}
+			}
+		}
+	} catch {
+		// 诊断只是展示信息，解析失败不影响答题
+	}
+	return { queries, sources };
+}
 
 const ANSWERER_SEARCH_TOOL_PARAMETERS = {
 	type: 'object',

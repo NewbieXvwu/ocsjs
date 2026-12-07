@@ -99,6 +99,18 @@ export class SearchInfosElement extends HTMLElement {
 					expanded: true,
 					header: [
 						homeLink,
+						...(info.search
+							? [
+									h(
+										'span',
+										{
+											className: 'text-secondary',
+											title: info.search.queries.length ? info.search.queries.join('\n') : '本次未执行搜索'
+										},
+										` 搜索 ${info.search.rounds} 轮${info.search.sources ? ` · ${info.search.sources} 条来源` : ''}`
+									)
+							  ]
+							: []),
 						...(info.error ? [] : [h('span', { className: 'text-secondary' }, ` 共 ${info.results.length} 个结果`)])
 					],
 					body: (info.error

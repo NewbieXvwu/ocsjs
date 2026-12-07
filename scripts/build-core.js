@@ -99,6 +99,8 @@ function createOptions(ocs) {
 				'aliyuncs.com',
 				// 多模态题库（图片题）常用端点，应用： GM_xmlhttpRequest 跨域请求
 				'api.openai.com',
+				'api.anthropic.com',
+				'openrouter.ai',
 				'generativelanguage.googleapis.com',
 				// OpenCode Go / 搜索增强端点
 				'opencode.ai',

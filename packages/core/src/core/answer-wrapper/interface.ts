@@ -5,6 +5,20 @@ export interface Result {
 	extra_data?: object;
 }
 
+/** 一次题库请求中的搜索执行情况，用于向用户说明“是否真的搜了、搜了几轮” */
+export interface SearchDiagnostics {
+	/** builtin：使用上游自带的搜索工具；custom：使用 Exa/Tavily/DeepSeek */
+	mode: 'builtin' | 'custom';
+	/** custom 模式下的搜索提供方 */
+	provider?: string;
+	/** 实际执行搜索的轮数 */
+	rounds: number;
+	/** 实际发出的搜索关键词 */
+	queries: string[];
+	/** 拿到来源链接的数量（内置搜索可能为 0，取决于厂商返回） */
+	sources: number;
+}
+
 /** 题库查询信息 */
 export interface SearchInformation {
 	results: Result[];
@@ -17,6 +31,8 @@ export interface SearchInformation {
 	response?: any;
 	/** 请求发起内容 */
 	data?: any;
+	/** 搜索执行情况 */
+	search?: SearchDiagnostics;
 	/** 错误数据 */
 	error?: string;
 }

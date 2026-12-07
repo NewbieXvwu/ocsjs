@@ -510,6 +510,7 @@ export class CustomOCSWorker extends CommonEventEmitter<WorkerEvents> {
 					name: i.name,
 					homepage: i.homepage,
 					results: i.results.map((r) => [r.question, r.answer, r.extra_data || {}]),
+					search: i.search,
 					error: i.error
 				}));
 				results[index].requested = true;

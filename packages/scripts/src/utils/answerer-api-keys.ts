@@ -7,7 +7,15 @@
  * - 题库配置可通过 `${openaiApiKey}` 等占位符引用，
  *   例如 headers: { "Authorization": "Bearer ${openaiApiKey}" }。
  */
-export type AnswererApiKeyKind = 'openai' | 'gemini' | 'opencodeGo' | 'deepseek' | 'exa' | 'tavily';
+export type AnswererApiKeyKind =
+	| 'openai'
+	| 'gemini'
+	| 'opencodeGo'
+	| 'deepseek'
+	| 'anthropic'
+	| 'openrouter'
+	| 'exa'
+	| 'tavily';
 
 const STORAGE_KEY = 'ocs.answerer.apiKeys';
 
@@ -16,6 +24,8 @@ const EMPTY_KEYS: Record<AnswererApiKeyKind, string> = {
 	gemini: '',
 	opencodeGo: '',
 	deepseek: '',
+	anthropic: '',
+	openrouter: '',
 	exa: '',
 	tavily: ''
 };
@@ -63,6 +73,8 @@ export function getAnswererApiKeyEnv() {
 		geminiApiKey: keys.gemini,
 		opencodeGoApiKey: keys.opencodeGo,
 		deepseekApiKey: keys.deepseek,
+		anthropicApiKey: keys.anthropic,
+		openrouterApiKey: keys.openrouter,
 		exaApiKey: keys.exa,
 		tavilyApiKey: keys.tavily
 	};

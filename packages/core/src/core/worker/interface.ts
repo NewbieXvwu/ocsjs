@@ -177,6 +177,8 @@ export interface SimplifyWorkResult {
 		homepage?: SearchInformation['homepage'];
 		/** 题库搜索错误信息 */
 		error?: string;
+		/** 搜索执行情况（轮次 / 关键词 / 来源数） */
+		search?: SearchInformation['search'];
 		/** 搜索结果 [题目，答案，额外数据] */
 		results: [string, string, object][];
 	}[];

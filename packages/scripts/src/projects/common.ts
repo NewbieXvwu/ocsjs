@@ -1,19 +1,18 @@
 import debounce from 'lodash/debounce';
 import {
 	defaultAnswerWrapperHandler,
-	AnswerWrapperParser,
 	SimplifyWorkResult,
 	WorkUploadType,
 	AnswerWrapperHandlerConfig,
-	type AnswererWrapper,
-	type AnswererSearchMode,
-	type AnswererSearchProvider
+	type AnswererWrapper
 } from '@ocsjs/core';
 import { $message, h, $gm, $store, Project, Script, $modal, $ui, MessageElement, cors } from 'easy-us';
 import { CXProject, ICourseProject, IcveMoocProject, YKTProject, ZHSProject, ZJYProject } from '../index';
 import { BackgroundProject } from './background';
 import { enableCopy } from '../utils';
 import { SearchInfosElement } from '../elements/search.infos';
+import { idleAnswererTrace, showAnswererTrace, updateAnswererTraceQuestion } from '../elements/answerer-trace';
+import { emitAnswererStreamEvent, isAnswererStreamingEnabled } from '../utils/answerer-stream';
 import { dropdownStyle } from '../utils/configs';
 import {
 	buildAnswererEnv,
@@ -23,9 +22,7 @@ import {
 import { imageUrlMatches } from '../utils/answerer-env';
 import { getAnswererConfigProvider, openAnswererConnect, waitForAnswererConfig } from '../utils/answerer-connect';
 import { confirmRiskyAnswerWrappers } from '../utils/answer-wrapper-security';
-import type { AnswererApiKeyKind } from '../utils/answerer-api-keys';
-import { readAnswererApiKeys, saveAnswererApiKey } from '../utils/answerer-api-keys';
-import { readAnswererSearchConfig, saveAnswererSearchConfig } from '../utils/answerer-search';
+import { createAnswererConfigPanel } from '../utils/answerer-config-panel';
 import { initEdgeMinimize } from '../utils/edge-minimize';
 import {
 	createAnswererWrapperSection,
@@ -58,125 +55,6 @@ function formatQuestionForMessage(question: string): string {
 	return [...placeholderMap.keys()]
 		.sort((a, b) => b.length - a.length)
 		.reduce((text, url) => text.split(url).join(placeholderMap.get(url) as string), question);
-}
-
-/**
- * 题库配置弹窗中的 API 密钥输入框。
- * 密钥仅存 localStorage，供题库配置以 ${openaiApiKey} 等占位符引用。
- */
-function createAnswererApiKeyField(kind: AnswererApiKeyKind, label: string, placeholder: string) {
-	const input = h('input', {
-		className: 'modal-input',
-		type: 'password',
-		placeholder,
-		style: { width: '100%', marginTop: '4px' }
-	});
-	input.autocomplete = 'off';
-	input.spellcheck = false;
-	input.value = readAnswererApiKeys()[kind];
-	input.addEventListener('change', () => {
-		saveAnswererApiKey(kind, input.value);
-		$message.success({ content: `${label} 已保存` });
-	});
-	return h('div', { style: { marginTop: '8px' } }, [h('div', { className: 'secondary' }, label), input]);
-}
-
-/** OpenCode Go 支持的常用模型 ID（仅作为输入建议，用户可以自行修改） */
-const OPENCODE_GO_MODELS = [
-	'deepseek-v4.1-flash',
-	'deepseek-v4-pro',
-	'gpt-6-luna',
-	'gpt-5.6-luna',
-	'glm-5.3',
-	'kimi-k3',
-	'minimax-m3',
-	'qwen3.8-max',
-	'gemini-4-argon'
-];
-
-/* eslint-disable max-len */
-/** OpenCode Go 预设使用的 OpenAI Responses 输入构造器 */
-const OPENCODE_GO_INPUT_HANDLER = `return (env) => {
-	const typeMap = { single: '单选题', multiple: '多选题', judgement: '判断题', completion: '填空题' };
-	const type = typeMap[env.type] || '题目';
-	const hasRich = Array.isArray(env.rich_content) && env.rich_content.length > 0;
-	const instruction = '请阅读题干和每个选项（包括只有图片的选项）。选择题只返回正确选项代号，不要返回图片描述；图片题必须在 used_image_ids 中列出实际参考的图片 ID，任何必要图片看不清或归属不明时 ambiguous=true。按 JSON Schema 输出 answers / used_image_ids / ambiguous。';
-	if (hasRich) {
-		return [{ role: 'user', content: [{ type: 'input_text', text: instruction + '\\n题型：' + type }, ...env.rich_content] }];
-	}
-	const text = instruction + '\\n题型：' + type + '\\n问题：' + (env.suggestion_title || env.title) + (env.options ? '\\n选项：\\n' + env.options : '');
-	return [{ role: 'user', content: [{ type: 'input_text', text }] }];
-}`;
-
-/** OpenCode Go 预设使用的 Responses 输出解析器 */
-const OPENCODE_GO_RESPONSE_HANDLER = `return (res) => {
-	if (res && res.error) throw new Error(res.error.message || JSON.stringify(res.error));
-	const outputs = Array.isArray(res && res.output) ? res.output : [];
-	const blocks = outputs.filter(o => o && o.type === 'message').flatMap(m => Array.isArray(m.content) ? m.content : []);
-	const text = (typeof res.output_text === 'string' && res.output_text) ? res.output_text : blocks.filter(c => c && c.type === 'output_text').map(c => c.text).join('\\n');
-	if (!text) throw new Error('OpenCode Go 未返回有效内容');
-	const data = JSON.parse(text);
-	const answers = (data.answers || []).map(a => String(a).trim()).filter(Boolean);
-	if (!answers.length) throw new Error('模型未返回答案');
-	return ['', answers.length === 1 ? answers[0] : JSON.stringify(answers)];
-}`;
-/* eslint-enable max-len */
-
-/**
- * 生成 OpenCode Go 题库预设。
- * 请求头适配（x-opencode-session、User-Agent、GM 跨域）由 defaultAnswerWrapperHandler 自动完成；
- * 这里显式写出会话占位符，方便用户理解请求头结构。
- */
-function createOpenCodeGoPreset(model: string): AnswererWrapper {
-	return {
-		name: 'OpenCode Go 多模态',
-		homepage: 'https://opencode.ai/docs/go/',
-		url: 'https://opencode.ai/inference/go/openai/v1/responses',
-		method: 'post',
-		type: 'GM_xmlhttpRequest',
-		contentType: 'json',
-		responseType: 'json',
-		headers: {
-			// eslint-disable-next-line no-template-curly-in-string
-			Authorization: 'Bearer ${opencodeGoApiKey}',
-			// eslint-disable-next-line no-template-curly-in-string
-			'x-opencode-session': '${opencodeGoSession}',
-			'x-opencode-client': 'ocs'
-		},
-		data: {
-			model,
-			text: {
-				format: {
-					type: 'json_schema',
-					name: 'ocs_quiz_response',
-					strict: true,
-					schema: {
-						type: 'object',
-						properties: {
-							answers: {
-								type: 'array',
-								items: { type: 'string' },
-								description: '选择题填正确选项代号（单选 ["B"]，多选 ["A","C"]）；填空/简答每空一个文本答案。'
-							},
-							used_image_ids: {
-								type: 'array',
-								items: { type: 'string' },
-								description: '实际参考的图片 ID，例如 Q-1、A-1；无图填空数组。'
-							},
-							ambiguous: {
-								type: 'boolean',
-								description: '任一必要图片看不清或归属不明时为 true。'
-							}
-						},
-						required: ['answers', 'used_image_ids', 'ambiguous'],
-						additionalProperties: false
-					}
-				}
-			},
-			input: { handler: OPENCODE_GO_INPUT_HANDLER }
-		},
-		handler: OPENCODE_GO_RESPONSE_HANDLER
-	} as AnswererWrapper;
 }
 
 export const CommonEvents = {
@@ -389,7 +267,6 @@ export const CommonProject = Project.create({
 						return getAnswererConfigProvider() ? createAnswererModeDropdown() : '';
 					},
 					onload() {
-						const OCS_TYPE = CommonProject.scripts.settings.cfg.OCS_TYPE;
 						const aws: any[] = CommonProject.scripts.settings.cfg.answererWrappers || [];
 						this.value = aws.length ? aws.length + ' 个可用题库（点击进入配置）' : '点击进入配置';
 
@@ -411,42 +288,6 @@ export const CommonProject = Project.create({
 								);
 							};
 							renderAnswererList();
-							const textarea = h(
-								'textarea',
-								{
-									className: 'modal-input',
-									style: {
-										// 小屏压缩高度；本分支弹窗已改为主体滚动，保持较紧凑的 150px
-										minHeight: document.documentElement.clientHeight < 800 ? '120px' : '150px',
-										width: '100%',
-										maxWidth: '100%'
-									},
-									placeholder: aw.length ? '重新输入题库配置' : '输入你的题库配置...，不会请看上方填写教程'
-								},
-								aw.length === 0 ? '' : JSON.stringify(aw, null, 4)
-							);
-
-							const select = $ui.tooltip(
-								h(
-									'select',
-									{
-										className: 'base-style-active-form-control',
-										style: { backgroundColor: '#eef2f7', borderRadius: '2px', padding: '2px 8px' }
-									},
-									[
-										h('option', '默认'),
-										h(
-											'option',
-											{
-												title:
-													'大学生网课题库接口适配器: 将不同的题库整合为一个API接口。详细查看 https://github.com/DokiDoki1103/tikuAdapter'
-											},
-											'TikuAdapter'
-										)
-									]
-								)
-							);
-
 							/**
 							 * 保存解析后的题库配置：手动保存与一键获取共用（含去重、上限、白名单校验与成功提示）
 							 * @param showSuccessModal 是否弹出「配置成功」弹窗（一键获取流程使用弹窗内状态条替代，传 false）
@@ -524,9 +365,6 @@ export const CommonProject = Project.create({
 									});
 								}
 
-								// 格式化文本
-								textarea.value = JSON.stringify(awsResult, null, 4);
-
 								// 检测 connects.length 是因为 如果在软件的软件设置全局配置中，上下文的 GM_info 会变成空
 								const connects: string[] = $gm.getMetadataFromScriptHead('connect');
 								if (connects.length) {
@@ -539,6 +377,8 @@ export const CommonProject = Project.create({
 									}
 
 									for (const aw of awsResult) {
+										// fetch 请求不受 @connect 限制，只有 GM_xmlhttpRequest 才需要域名白名单
+										if (aw.type !== 'GM_xmlhttpRequest') continue;
 										if (connects.some((connect) => new URL(aw.url).hostname.includes(connect)) === false) {
 											notAllowed.push(aw.url);
 										}
@@ -635,8 +475,6 @@ export const CommonProject = Project.create({
 											try {
 												// 边缘状态自动关闭授权小窗：配置弹窗被关闭时取消获取（页面关闭/刷新由 pagehide 处理）
 												const aws = await waitForAnswererConfig(win, undefined, () => !modal?.isConnected);
-												select.value = '默认';
-												textarea.value = JSON.stringify(aws, null, 4);
 												// 一键获取流程：不弹出「配置成功」弹窗，用弹窗内成功状态替代
 												const saved = await applyAws(aws, false);
 												if (saved) {
@@ -667,63 +505,6 @@ export const CommonProject = Project.create({
 								  })
 								: undefined;
 
-							// 粘贴助手
-							const pasteHelper = h(
-								'div',
-								{
-									className: 'secondary'
-								},
-								[
-									'⚠️ 如果无法粘贴，请点->：',
-									h('button', '读取剪贴板', (btn) => {
-										btn.classList.add('base-style-button');
-										btn.onclick = () => {
-											navigator.clipboard.readText().then((result) => {
-												textarea.value = result;
-											});
-										};
-									}),
-									'，并同意浏览器上方的剪贴板读取申请。'
-								]
-							);
-
-							// 教程入口：3D 卡片按钮样式（.aw-method-card* 见 custom.less），点击新窗口打开教程
-							const guideCard = h(
-								'div',
-								{
-									className: 'aw-method-card',
-									style: { margin: '4px' },
-									title: '打开题库配置填写教程',
-									onclick: () => window.open('https://docs.ocsjs.com/docs/work', '_blank')
-								},
-								[
-									h('span', { className: 'aw-method-card-icon' }, '📖'),
-									h('div', { className: 'aw-method-card-body' }, [
-										h('div', { className: 'aw-method-card-title' }, '👉 查看题库配置填写教程'),
-										h('div', { className: 'aw-method-card-desc' }, [
-											'链接：',
-											h('span', { className: 'aw-method-card-link' }, 'https://docs.ocsjs.com/docs/work')
-										])
-									])
-								]
-							);
-
-							/**  配置说明区（教程卡片、剪贴板提示、多题库提示） */
-							const manualNotes = $ui.notes([
-								...(OCS_TYPE === 'common'
-									? [
-											[
-												h(
-													'div',
-													{ className: 'secondary' },
-													'⚠️ 如果想添加多个不同的题库配置，请在每个配置之间使用三个井号隔开: ###。'
-												)
-											],
-											[h('div', { className: 'secondary' }, '⚠️ 配置第三方题库出现网页弹窗的，点击永久允许连接。')]
-									  ]
-									: [])
-							]);
-
 							/** 清空题库配置（确认后清空并关闭弹窗），一键获取/手动配置弹窗共用 */
 							const clearAnswererConfig = () => {
 								$modal.confirm({
@@ -742,258 +523,6 @@ export const CommonProject = Project.create({
 								btn.style.padding = '4px 12px';
 								btn.style.fontSize = '14px';
 							};
-
-							/** 搜索增强配置（全局，仅保存在本机） */
-							const searchConfig = readAnswererSearchConfig();
-							const searchModeSelect = h(
-								'select',
-								{
-									className: 'base-style-active-form-control',
-									style: { backgroundColor: '#eef2f7', borderRadius: '2px', padding: '2px 8px' }
-								},
-								[
-									h('option', { value: 'off' }, '关闭'),
-									h('option', { value: 'builtin' }, '内置搜索'),
-									h('option', { value: 'custom' }, '自定义搜索')
-								]
-							);
-							searchModeSelect.value = searchConfig.mode;
-							const searchProviderSelect = h(
-								'select',
-								{
-									className: 'base-style-active-form-control',
-									style: { backgroundColor: '#eef2f7', borderRadius: '2px', padding: '2px 8px' }
-								},
-								[
-									h('option', { value: 'exa' }, 'Exa'),
-									h('option', { value: 'tavily' }, 'Tavily'),
-									h('option', { value: 'deepseek' }, 'DeepSeek')
-								]
-							);
-							searchProviderSelect.value = searchConfig.provider;
-							searchProviderSelect.disabled = searchConfig.mode !== 'custom';
-							searchModeSelect.onchange = () => {
-								const mode = searchModeSelect.value as AnswererSearchMode;
-								saveAnswererSearchConfig({ mode });
-								searchProviderSelect.disabled = mode !== 'custom';
-							};
-							searchProviderSelect.onchange = () =>
-								saveAnswererSearchConfig({
-									provider: searchProviderSelect.value as AnswererSearchProvider
-								});
-
-							/** OpenCode Go 预设插入 */
-							const openCodeModelInput = h('input', {
-								className: 'modal-input',
-								value: 'deepseek-v4.1-flash',
-								placeholder: '模型 ID',
-								style: { width: '180px' }
-							});
-							(openCodeModelInput as HTMLInputElement).setAttribute('list', 'ocs-opencode-models');
-							const openCodeModelList = h(
-								'datalist',
-								{ id: 'ocs-opencode-models' },
-								OPENCODE_GO_MODELS.map((model) => h('option', { value: model }))
-							);
-							const openCodePresetButton = h('button', '添加 OpenCode Go 预设', (btn) => {
-								btn.className = 'modal-cancel-button';
-								btn.style.padding = '4px 12px';
-								btn.style.fontSize = '13px';
-								btn.onclick = () => {
-									const model = (openCodeModelInput as HTMLInputElement).value.trim() || 'deepseek-v4.1-flash';
-									let list: AnswererWrapper[] = [];
-									const raw = textarea.value.trim();
-									if (raw) {
-										try {
-											const parsed = JSON.parse(raw);
-											list = Array.isArray(parsed) ? parsed : [parsed];
-										} catch {
-											$modal.alert({
-												content: '文本框内容不是有效的 JSON，请先清空或修正后再添加 OpenCode Go 预设。'
-											});
-											return;
-										}
-									}
-									const preset = createOpenCodeGoPreset(model);
-									list = list.filter((item) => item?.url !== preset.url);
-									list.push(preset);
-									textarea.value = JSON.stringify(list, null, 4);
-									$message.success({
-										content: '已添加 OpenCode Go 预设。'
-									});
-								};
-							});
-
-							/** 手动配置表单（放在弹窗主体中滚动），按钮放在弹窗 footer */
-							const manualBody = h('div', { style: { width: '100%' } }, [
-								h('div', { className: 'separator secondary' }, '题库配置填写/修改区'),
-								pasteHelper,
-								textarea,
-								h('div', { className: 'separator secondary', style: { marginTop: '12px' } }, 'API 密钥'),
-								h(
-									'div',
-									{
-										style: {
-											display: 'grid',
-											gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-											gap: '8px 12px',
-											marginTop: '8px',
-											fontSize: '12px'
-										}
-									},
-									[
-										createAnswererApiKeyField('openai', 'OpenAI API Key', 'sk-...'),
-										createAnswererApiKeyField('gemini', 'Gemini API Key', 'AIza...'),
-										createAnswererApiKeyField('opencodeGo', 'OpenCode Go API Key', 'OpenCode Go Key'),
-										createAnswererApiKeyField('deepseek', 'DeepSeek API Key', 'sk-...'),
-										createAnswererApiKeyField('exa', 'Exa API Key', 'Exa API Key'),
-										createAnswererApiKeyField('tavily', 'Tavily API Key', 'tvly-...')
-									]
-								),
-								h('div', { className: 'separator secondary', style: { marginTop: '12px' } }, '搜索增强'),
-								h(
-									'div',
-									{
-										style: {
-											display: 'flex',
-											flexWrap: 'wrap',
-											gap: '12px',
-											marginTop: '8px',
-											fontSize: '12px'
-										}
-									},
-									[
-										h('label', { style: { display: 'flex', alignItems: 'center', gap: '4px' } }, [
-											h('span', '模式'),
-											searchModeSelect
-										]),
-										h('label', { style: { display: 'flex', alignItems: 'center', gap: '4px' } }, [
-											h('span', '提供方'),
-											searchProviderSelect
-										])
-									]
-								),
-								h('div', { className: 'separator secondary', style: { marginTop: '12px' } }, 'OpenCode Go'),
-								h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '8px' } }, [
-									openCodeModelInput,
-									openCodePresetButton,
-									openCodeModelList
-								]),
-								h('div', { style: { marginTop: '12px', fontSize: '12px' } }, ['解析器：', select])
-							]);
-
-							const manualFooter = h(
-								'div',
-								{
-									style: {
-										display: 'flex',
-										flexWrap: 'wrap',
-										justifyContent: 'flex-end',
-										alignItems: 'center',
-										gap: '8px',
-										width: '100%'
-									}
-								},
-								[
-									h('button', '清空题库配置', (btn) => {
-										btn.className = 'modal-cancel-button';
-										enlargeFooterButton(btn);
-										btn.style.marginRight = 'auto';
-										btn.onclick = () => clearAnswererConfig();
-									}),
-									h('button', '关闭', (btn) => {
-										btn.className = 'modal-cancel-button';
-										enlargeFooterButton(btn);
-										btn.style.marginRight = '12px';
-										btn.onclick = () => modal?.remove();
-									}),
-									h('button', '保存配置', (btn) => {
-										btn.className = 'modal-confirm-button';
-										enlargeFooterButton(btn);
-										btn.onclick = async () => {
-											const value = textarea.value;
-
-											if (!value) {
-												$modal.alert({
-													content: h('div', '不能为空！')
-												});
-												return;
-											}
-											if (value.includes('adapter-service/search') && (select.value === 'TikuAdapter') === false) {
-												$modal.alert({
-													content: h('div', [
-														'检测到您可能正在使用 ',
-														h('a', { href: 'https://github.com/DokiDoki1103/tikuAdapter#readme' }, 'TikuAdapter 题库'),
-														'，但是您选择的解析器不是 TikuAdapter，请选择 TikuAdapter 解析器，并填写接口地址即可，例如：http://localhost:8060/adapter-service/search，或者忽略此警告。'
-													]),
-													confirmButtonText: '切换至 TikuAdapter 解析器，并识别接口地址',
-													onConfirm() {
-														const origin = textarea.value.match(/http:\/\/(.+)\/adapter-service\/search/)?.[1] || '';
-														textarea.value = `http://${origin}/adapter-service/search`;
-														select.value = 'TikuAdapter';
-													}
-												});
-												return;
-											}
-
-											try {
-												const awsResult: AnswererWrapper[] = [];
-												if (select.value === 'TikuAdapter') {
-													if (value.startsWith('http') === false) {
-														$modal.alert({
-															content: h('div', [
-																'格式错误，TikuAdapter解析器只能解析 url 链接，请重新输入！或者查看：',
-																h(
-																	'a',
-																	{ href: 'https://github.com/DokiDoki1103/tikuAdapter#readme' },
-																	'https://github.com/DokiDoki1103/tikuAdapter#readme'
-																)
-															])
-														});
-														return;
-													}
-													select.value = '默认';
-													awsResult.push({
-														name: 'TikuAdapter题库',
-														url: value,
-														homepage: 'https://github.com/DokiDoki1103/tikuAdapter',
-														method: 'post',
-														type: 'GM_xmlhttpRequest',
-														contentType: 'json',
-														headers: {},
-														data: {
-															// eslint-disable-next-line no-template-curly-in-string
-															question: '${title}',
-															options: {
-																handler: "return (env)=>env.options?.split('\\n')"
-															},
-															type: {
-																handler:
-																	" return (env)=> env.type === 'single' ? 0 : env.type === 'multiple' ? 1 : env.type === 'completion' ? 3 : env.type === 'judgement' ? 4 : undefined"
-															}
-														},
-														handler: "return (res)=>res.answer.allAnswer.map(i=>([res.question,i.join('#')]))"
-													});
-												} else {
-													const contents = value
-														.split('###')
-														.map((i) => i.trim())
-														.filter(Boolean);
-													for (const content of contents) {
-														awsResult.push(...(await AnswerWrapperParser.from(content)));
-													}
-												}
-
-												await applyAws(awsResult);
-											} catch (e: any) {
-												$modal.alert({
-													content: h('div', [h('div', '解析失败，原因如下 :'), h('div', e.message)])
-												});
-											}
-										};
-									})
-								]
-							);
 
 							/** 弹窗内容与底部：官方题库（主按钮默认）= 一键获取；自定义题库（「⋯」下拉进入）= 手动配置 */
 							let modalContent: string | HTMLElement;
@@ -1062,9 +591,35 @@ export const CommonProject = Project.create({
 								modalContent = connectPanel;
 								modalFooter = connectFooter;
 							} else {
-								// 自定义题库（或未配置 provider）：保持原有单页结构，已配置列表脱离 notes 独立展示
-								modalContent = h('div', [guideCard, manualNotes, listContainer, manualBody]);
-								modalFooter = manualFooter;
+								// 自定义题库：AI 上游（默认）+ 手动 JSON 后备 + 搜索增强
+								const panel = createAnswererConfigPanel({
+									manualWrappers: aw,
+									onApply: (wrappers) => applyAws(wrappers, false)
+								});
+								modalContent = panel.element;
+								modalFooter = h(
+									'div',
+									{ style: { display: 'flex', alignItems: 'center', gap: '8px', width: '100%' } },
+									[
+										h('button', '清空题库配置', (btn) => {
+											btn.className = 'modal-cancel-button';
+											btn.style.marginRight = 'auto';
+											btn.onclick = () => clearAnswererConfig();
+										}),
+										h('button', '关闭', (btn) => {
+											btn.className = 'modal-cancel-button';
+											btn.onclick = () => modal?.remove();
+										}),
+										h('button', '保存配置', (btn) => {
+											btn.className = 'modal-confirm-button';
+											btn.onclick = () => {
+												panel.save().catch((error) => {
+													$modal.alert({ content: '保存失败：' + (error?.message || error) });
+												});
+											};
+										})
+									]
+								);
 							}
 
 							const modal = $modal.prompt({
@@ -1819,21 +1374,17 @@ export const CommonProject = Project.create({
 				panel.body.replaceChildren(this.methods.createWorkResultsPanel());
 			},
 			oncomplete() {
-				let working_msg: HTMLElement | undefined;
 				CommonProject.scripts.workResults.on('work-state-change', (workerState) => {
 					if (workerState === 'start') {
-						// 防重：continuate 恢复答题会再次触发 start，先移除旧气泡
-						working_msg?.remove();
-						working_msg = $message.info({ content: loadingSpinSvg + ' 正在搜题中...', duration: 0 });
+						// 防重：continuate 恢复答题会再次触发 start，先复位旧轨迹
+						showAnswererTrace();
 					} else {
-						working_msg?.remove();
-						working_msg = undefined;
+						idleAnswererTrace();
 					}
 				});
 				CommonProject.scripts.workResults.on('work-current-result-change', (cur) => {
 					if (cur.searching) {
-						if (working_msg)
-							working_msg.innerHTML = loadingSpinSvg + ` 正在搜题 ${formatQuestionForMessage(cur.question)}`;
+						updateAnswererTraceQuestion(formatQuestionForMessage(cur.question));
 					}
 				});
 			}
@@ -1901,6 +1452,8 @@ export const CommonProject = Project.create({
 							title: value,
 							enableImageOptimize: CommonProject.scripts.settings.cfg.imageOptimize
 						});
+						env.stream = isAnswererStreamingEnabled();
+						env.onStreamEvent = emitAnswererStreamEvent;
 						const infos = await defaultAnswerWrapperHandler(CommonProject.scripts.settings.cfg.answererWrappers, env);
 						// 耗时计算
 						const resume = ((Date.now() - t) / 1000).toFixed(2);

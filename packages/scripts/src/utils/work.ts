@@ -37,6 +37,7 @@ import {
 	summarizeQuestionParts
 } from './question-ir';
 import { canonicalImageUrl } from './image-url';
+import { emitAnswererStreamEvent, isAnswererStreamingEnabled } from './answerer-stream';
 
 // 重新导出，保持对外 API 不变（common.ts / exploration.ts 等仍从本文件导入）
 export {
@@ -857,6 +858,8 @@ export function createCommonAnswerer(options: {
 			await $.sleep((options.period ?? 3) * 1000);
 			try {
 				const { env } = await buildAnswererEnv({ question: ir, enableImageOptimize: imageOptimize });
+				env.stream = isAnswererStreamingEnabled();
+				env.onStreamEvent = emitAnswererStreamEvent;
 				return await defaultAnswerWrapperHandler(wrappers, env);
 			} catch (e: any) {
 				if (!mediaErrorWarned) {

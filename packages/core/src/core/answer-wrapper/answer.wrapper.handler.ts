@@ -1,4 +1,5 @@
 import { AnswererWrapper, SearchInformation, Result } from './interface';
+import { streamAnswererResponse, type AnswererStreamEvent } from './answerer-stream';
 import { request } from '../utils/request';
 import { $ } from '../../utils';
 import {
@@ -8,10 +9,12 @@ import {
 	detectSearchToolProtocol,
 	extractSearchToolCalls,
 	injectSearchTool,
+	isOfficialAnthropicEndpoint,
 	isOfficialDeepSeekEndpoint,
 	isOfficialDeepSeekResponsesEndpoint,
 	isOpenCodeGoEndpoint,
 	readAnswererSearchOptions,
+	readNativeSearchDiagnostics,
 	runSearchToolQuery,
 	supportsSearchToolData,
 	type AnswererSearchProvider
@@ -21,6 +24,80 @@ export const AnswerWrapperHandlerConfig = {
 	// 超时时间，单位毫秒
 	timeout_seconds: 60
 };
+
+/** 函数工具循环上限：允许多轮补充搜索，但避免模型无限搜索 */
+const MAX_SEARCH_ROUNDS = 4;
+
+/** AI 题库编译出的 wrapper 用 homepage 标记，只有它需要展示流式轨迹 */
+function isAIAnswererWrapper(wrapper: AnswererWrapper) {
+	return String(wrapper.homepage || '').startsWith('ocs://answerer-ai/');
+}
+
+/** 统计搜索结果文本里出现的不同来源 URL 数量 */
+function countSourceUrls(texts: string[]) {
+	const urls = new Set<string>();
+	const pattern = /https?:\/\/[^\s)\]>"']+/g;
+	for (const text of texts) {
+		let match: RegExpExecArray | null;
+		while ((match = pattern.exec(text))) urls.add(match[0]);
+	}
+	return urls.size;
+}
+
+function readResponseErrorText(response: any) {
+	try {
+		if (response && response.error) {
+			return typeof response.error === 'string' ? response.error : JSON.stringify(response.error);
+		}
+	} catch {
+		// ignore
+	}
+	return '';
+}
+
+/** 上游可能不认识推理强度参数；此时去掉参数重试一次，避免整道题失败 */
+function isReasoningOptionError(response: any) {
+	const text = readResponseErrorText(response);
+	return (
+		/reasoning|reasoning_effort|thinking|effort/i.test(text) &&
+		/(unsupported|not support|invalid|unknown|unrecognized|not allowed|does not support|extra inputs)/i.test(text)
+	);
+}
+
+function stripReasoningOptions(data: any): { data: any; changed: boolean } {
+	if (!data || typeof data !== 'object' || Array.isArray(data)) return { data, changed: false };
+	const next = { ...data };
+	let changed = false;
+	if ('reasoning' in next) {
+		delete next.reasoning;
+		changed = true;
+	}
+	if ('reasoning_effort' in next) {
+		delete next.reasoning_effort;
+		changed = true;
+	}
+	if ('thinking' in next) {
+		delete next.thinking;
+		changed = true;
+	}
+	if (next.output_config && typeof next.output_config === 'object') {
+		const outputConfig = { ...next.output_config };
+		if ('effort' in outputConfig) {
+			delete outputConfig.effort;
+			changed = true;
+		}
+		if (Object.keys(outputConfig).length) next.output_config = outputConfig;
+		else delete next.output_config;
+	}
+	if (next.generationConfig && typeof next.generationConfig === 'object' && next.generationConfig.thinkingConfig) {
+		const generationConfig = { ...next.generationConfig };
+		delete generationConfig.thinkingConfig;
+		changed = true;
+		if (Object.keys(generationConfig).length) next.generationConfig = generationConfig;
+		else delete next.generationConfig;
+	}
+	return { data: changed ? next : data, changed };
+}
 
 /**
  * 旧版 OCS OpenAI 请求体只有一段 input_text + 若干 input_image。
@@ -85,6 +162,13 @@ export function readAnswererResponseText(endpoint: string, response: any): strin
 		return Array.isArray(parts)
 			? parts.map((p: any) => (p && typeof p.text === 'string' ? p.text : '')).join('\n')
 			: '';
+	}
+	if (/^https:\/\/api\.anthropic\.com\/v1\/messages(?:\?|$)/i.test(String(endpoint || ''))) {
+		const content = Array.isArray(response.content) ? response.content : [];
+		return content
+			.filter((block: any) => block && block.type === 'text' && typeof block.text === 'string')
+			.map((block: any) => block.text)
+			.join('\n');
 	}
 	const outputs = Array.isArray(response.output) ? response.output : [];
 	const content = outputs
@@ -288,6 +372,10 @@ export async function defaultAnswerWrapperHandler(
 		 */
 		suggestion_options?: string;
 		[x: string]: any;
+		/** 是否开启流式传输（仅对 AI 题库生效） */
+		stream?: boolean;
+		/** 流式事件回调，用于界面实时展示思考、搜索与生成过程 */
+		onStreamEvent?: (event: AnswererStreamEvent) => void;
 	}
 ): Promise<SearchInformation[]> {
 	const searchInfos: SearchInformation[] = [];
@@ -444,20 +532,124 @@ export async function defaultAnswerWrapperHandler(
 				};
 
 				let currentData = requestData;
-				let responseData = await sendRequest(currentData);
+				const streamAI = isAIAnswererWrapper(wrapper);
+				const emitStream =
+					streamAI && env.stream === true && typeof env.onStreamEvent === 'function' ? env.onStreamEvent : undefined;
+				const stripping = stripReasoningOptions(currentData);
+				let responseData: any;
+
+				if (emitStream) {
+					emitStream({
+						type: 'start',
+						title: env.title,
+						questionType: env.type,
+						provider: name
+					});
+				}
+
+				// 流式只用于 AI 题库的首轮请求；函数工具/自定义搜索需要多轮拼装，
+				// 仍走普通请求，搜索轮次通过下方事件补报。
+				const canStream = streamAI && env.stream === true && searchOptions.mode !== 'custom' && !useFunctionSearchTool;
+				if (canStream) {
+					try {
+						const streamed = await streamAnswererResponse({
+							url: wrapper.url,
+							headers: requestHeaders,
+							data: currentData,
+							timeoutMs: (AnswerWrapperHandlerConfig.timeout_seconds ?? 60) * 1000,
+							onEvent: emitStream
+						});
+						responseData = streamed.response;
+					} catch {
+						// 上游不支持流式、浏览器拦截 CORS 或 GM 环境不可用时，
+						// 静默回退到普通请求，答题本身不受影响。
+						responseData = undefined;
+					}
+				}
+
+				if (!responseData) {
+					responseData = await sendRequest(currentData);
+					// 有的上游不认识推理强度字段（例如旧模型收到 reasoning_effort），
+					// 会直接报错；去掉参数重试一次，答题本身不受影响。
+					if (stripping.changed && isReasoningOptionError(responseData)) {
+						currentData = stripping.data;
+						responseData = await sendRequest(currentData);
+					}
+				}
+
+				// Anthropic 的服务端搜索在长任务中可能返回 pause_turn，
+				// 需要把助手内容原样追加后继续请求，否则拿不到最终文本。
+				for (let round = 0; round < 2; round++) {
+					if (!isOfficialAnthropicEndpoint(String(wrapper.url)) || responseData?.stop_reason !== 'pause_turn') {
+						break;
+					}
+					if (!Array.isArray(responseData.content)) break;
+					currentData = {
+						...currentData,
+						messages: [
+							...(Array.isArray(currentData.messages) ? currentData.messages : []),
+							{ role: 'assistant', content: responseData.content }
+						]
+					};
+					responseData = await sendRequest(currentData);
+				}
+
+				// 搜索诊断：记录实际发生了几轮搜索、用了哪些关键词。
+				let searchRoundCount = 0;
+				const searchQueries: string[] = [];
+				const searchResultTexts: string[] = [];
 				if (useFunctionSearchTool && toolProtocol) {
-					// 最多两轮工具调用，避免模型反复搜索导致请求数失控。
-					for (let round = 0; round < 2; round++) {
+					// 允许多轮补充搜索，但设上限，避免模型反复搜索导致请求数失控。
+					for (let round = 0; round < MAX_SEARCH_ROUNDS; round++) {
 						const toolCalls = extractSearchToolCalls(toolProtocol, responseData);
 						if (!toolCalls.length) break;
+						searchRoundCount += 1;
+						if (emitStream) emitStream({ type: 'search_start', round: searchRoundCount });
+						toolCalls.forEach((call) => {
+							if (!searchQueries.includes(call.query)) searchQueries.push(call.query);
+							if (emitStream) emitStream({ type: 'search_query', round: searchRoundCount, query: call.query });
+						});
 						const toolResults = await Promise.all(
 							toolCalls.map((call) => runSearchToolQuery(searchOptions, searchToolProvider, call.query))
 						);
+						toolResults.forEach((text) => searchResultTexts.push(text));
+						if (emitStream) {
+							emitStream({
+								type: 'search_done',
+								round: searchRoundCount,
+								sources: countSourceUrls(toolResults)
+							});
+						}
 						currentData = appendSearchToolResults(toolProtocol, currentData, toolCalls, toolResults);
 						responseData = await sendRequest(currentData);
 					}
 				}
+
+				let searchSources = 0;
+				if (searchOptions.mode === 'builtin' && !useFunctionSearchTool) {
+					const native = readNativeSearchDiagnostics(String(wrapper.url), responseData);
+					native.queries.forEach((query) => {
+						if (!searchQueries.includes(query)) searchQueries.push(query);
+					});
+					if (!searchRoundCount) {
+						searchRoundCount = native.queries.length || (native.sources > 0 ? 1 : 0);
+					}
+					searchSources = native.sources;
+				} else if (searchResultTexts.length) {
+					searchSources = countSourceUrls(searchResultTexts);
+				}
 				requestData = currentData;
+
+				const searchDiagnostics =
+					searchOptions.mode !== 'off'
+						? {
+								mode: searchOptions.mode === 'custom' ? ('custom' as const) : ('builtin' as const),
+								provider: searchOptions.mode === 'custom' ? searchOptions.provider : undefined,
+								rounds: searchRoundCount,
+								queries: searchQueries,
+								sources: searchSources
+						  }
+						: undefined;
 
 				/** 从 handler 获取搜索到的题目和回答 */
 
@@ -501,9 +693,26 @@ export async function defaultAnswerWrapperHandler(
 					homepage,
 					results,
 					response: responseData,
-					data: requestData
+					data: requestData,
+					...(searchDiagnostics ? { search: searchDiagnostics } : {})
 				});
+
+				if (emitStream) {
+					let finalText = '';
+					try {
+						finalText = readAnswererResponseText(String(wrapper.url), responseData) || '';
+					} catch {
+						finalText = '';
+					}
+					emitStream({ type: 'done', text: finalText, diagnostics: searchDiagnostics });
+				}
 			} catch (error) {
+				if (isAIAnswererWrapper(wrapper) && typeof env.onStreamEvent === 'function') {
+					env.onStreamEvent({
+						type: 'error',
+						message: (error as Error)?.message || '题库请求失败'
+					});
+				}
 				console.error(error);
 				searchInfos.push({
 					url: wrapper.url,
