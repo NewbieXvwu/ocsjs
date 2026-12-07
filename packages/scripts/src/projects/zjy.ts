@@ -1,7 +1,7 @@
 import { $, OCSWorker } from '@ocsjs/core';
-import { Project, Script, $ui, $el, $message, $modal, h } from 'easy-us';
+import { Project, Script, $ui, $qs, $qsa, $message, $modal, h } from 'easy-us';
 import { volume } from '../utils/configs';
-import { waitForMedia, waitForElement } from '../utils/study';
+import { waitForMedia, waitForElement, waitFor } from '../utils/study';
 import { $msgwc, CommonWorkOptions, playMedia } from '../utils';
 import { createSteps } from '../utils/ui';
 import { $console, BackgroundProject } from './background';
@@ -120,7 +120,7 @@ export const ZJYProject = Project.create({
 							const courseData = getCourseDataInClassroomNowPage();
 							console.log(courseData);
 							// @ts-ignore
-							const courseId = document.querySelector('.teacherLayout')?.__vue__?.courseInfo?.id || '';
+							const courseId = ($qs('.teacherLayout') as any)?.__vue__?.courseInfo?.id || '';
 							if (!courseData || !courseId) {
 								return;
 							}
@@ -224,16 +224,17 @@ export const ZJYProject = Project.create({
 
 						setTimeout(() => {
 							// 删除是否继续学习的弹窗
-							$el('.el-message-box__wrapper')?.remove();
-							$el('.v-modal')?.remove();
+							$qs('.el-message-box__wrapper')?.remove();
+							$qs('.v-modal')?.remove();
 						}, 3000);
 
 						await waitForLoad();
 						// 加载课程数据
 						if (type === 'normal') {
-							const courseId = getUniqueCourseId();
-							if (!courseId) {
+							const courseId = await waitFor(() => getUniqueCourseId(), { timeout_seconds: 10 }).catch(() => {
 								$message.error({ content: '获取课程数据失败，请手动刷新页面' });
+							});
+							if (!courseId) {
 								return;
 							}
 							const not_same_class =
@@ -256,6 +257,7 @@ export const ZJYProject = Project.create({
 						}
 
 						const courseInfo = ZJYProject.scripts.study.cfg.courseList.find((i) => i.id === id);
+						console.log(ZJYProject.scripts.study.cfg.courseList);
 						console.log('CourseInfo: ', courseInfo);
 						if (!courseInfo) {
 							const btn = h('button', { className: 'base-style-button' }, '修复数据');
@@ -298,7 +300,7 @@ export const ZJYProject = Project.create({
 						} else if (
 							['video', 'audio', 'mp4', 'mp3', 'flv', 'wav', '视频', '知识点讲解'].some((i) => courseType === i)
 						) {
-							const text = $el('.guide')?.textContent || '';
+							const text = $qs('.guide')?.textContent || '';
 							msg = `任务点 ${courseInfo.name}，不支持播放。`;
 							if (text.includes('很抱歉，您的浏览器不支持播放此类文件') || text.includes('此视频暂无法播放')) {
 								msg = `任务点 ${courseInfo.name}，不支持播放。`;
@@ -307,7 +309,7 @@ export const ZJYProject = Project.create({
 							} else {
 								await watchMedia();
 							}
-						} else if (['png', 'jpg', '图片'].some((i) => courseType === i)) {
+						} else if (['png', 'jpg', '图片', 'img'].some((i) => courseType === i)) {
 							msg = `已查看图片任务点 ${courseInfo.name}，即将跳过。`;
 							$message.info(msg);
 							$console.info(msg);
@@ -425,9 +427,9 @@ async function watchFile(pptReadPeriod: number) {
 // 资源库和新职教云的数据都一样的
 // 资源库的课程可直接获取
 // 新职教云的课程数据需要每个列表展开才能读取到
-function getUniqueCourseId() {
+function getUniqueCourseId(): string {
 	// @ts-ignore
-	return document.querySelector('.coursePreviewIndex')?.__vue__?.list?.[0]?.courseId || '';
+	return ($qs('.coursePreviewIndex') as any)?.__vue__?.list?.[0]?.courseId || '';
 }
 
 function isZyk() {
@@ -435,7 +437,7 @@ function isZyk() {
 }
 
 function getVueBindElement() {
-	return $el('.guide')?.__vue__ || $el('.teach')?.__vue__;
+	return ($qs('.guide') as any)?.__vue__ || ($qs('.teach') as any)?.__vue__;
 }
 
 function getPPTVueBindElement() {
@@ -443,7 +445,7 @@ function getPPTVueBindElement() {
 	 * 2025/11月新PPT，使用 FilePreview 获取
 	 */
 
-	return $el('.FilePreview')?.__vue__ || $el('.guide')?.__vue__ || $el('.teach')?.__vue__;
+	return ($qs('.FilePreview') as any)?.__vue__ || ($qs('.guide') as any)?.__vue__ || ($qs('.teach') as any)?.__vue__;
 }
 
 async function next(type: 'classroomNow' | 'normal') {
@@ -499,7 +501,7 @@ async function next(type: 'classroomNow' | 'normal') {
 
 function getCourseDataInClassroomNowPage() {
 	// @ts-ignore
-	const list = document.querySelector('.classroom_activities')?.__vue__?.activeList || [];
+	const list = ($qs('.classroom_activities') as any)?.__vue__?.activeList || [];
 	const data: CourseType[] = [];
 	const temp = JSON.parse(JSON.stringify(list));
 	while (temp.length > 0) {
@@ -523,7 +525,7 @@ function getCourseDataInClassroomNowPage() {
 async function getCourseData() {
 	const getDataList = () => {
 		// @ts-ignore
-		const list = document.querySelector('.coursePreviewIndex')?.__vue__?.list || [];
+		const list = ($qs('.coursePreviewIndex') as any)?.__vue__?.list || [];
 		const data: CourseType[] = [];
 		const temp = JSON.parse(JSON.stringify(list));
 		while (temp.length > 0) {
@@ -569,54 +571,56 @@ async function getCourseData() {
 			}
 		});
 
-		const kejianListEl = document.querySelector<HTMLElement>('.kejianList');
-		if (!kejianListEl) {
+		const kejianListEl = await waitForElement('.kejianList', { timeout_seconds: 10 }).catch(() => {
 			$message.error({ content: '获取课程数据失败，请手动刷新页面' });
+		});
+		if (!kejianListEl) {
 			return undefined;
 		}
 		if (kejianListEl.style.display === 'none') {
-			Array.from(document.querySelectorAll<HTMLElement>('.courseBtn div.customBtn'))
+			$qsa('.courseBtn div.customBtn')
 				.find((el) => el.textContent?.includes('课件目录'))
 				?.click();
 			await $.sleep(1000);
 		}
 
 		// 持续递归获取课程数据，直到获取完成为止
-		const folders: HTMLElement[] = [];
+		const clicked_list: HTMLElement[] = [];
+		let i = 0;
 		while (true) {
-			const itemsElList = Array.from(document.querySelectorAll<HTMLElement>('.items'));
-			const unsaved = itemsElList.find((item) => folders.includes(item) === false);
-			if (!unsaved) {
-				break;
-			}
-			const list = getDataList();
-			// 不是文件夹不点
-			const course_info = list.find(
-				(item) =>
-					// 子章节中间有空格拼接， 大章节没有
-					`${item.levelName || ''}${item.name}`.replace(/\s/g, '') ===
-					(unsaved.textContent?.trim().replace(/\s/g, '') || '')
-			);
-
-			if (!course_info || ['父节点', '子节点'].includes(course_info.fileType) === false) {
-				folders.push(unsaved);
-				continue;
-			}
 			if (force_pause) {
 				const err = '已强制暂停，请手动刷新页面后才能重新运行';
 				$message.error({ content: err, duration: 0 });
 				$modal.alert({ content: err });
 				return undefined;
 			}
-			folders.push(unsaved);
 			if (modal) {
 				// iChild 为资源库类
 				// fIteml 为职教云类
-				progress.innerHTML = '<br><b>当前已获取 ' + document.querySelectorAll('.fIteml,.iChild').length + ' 个小节</b>';
+				progress.innerHTML = '<br><b>当前已获取 ' + $qsa('.fIteml,.iChild').length + ' 个小节</b>';
 			}
-			unsaved.click();
 
-			await $.sleep(1000);
+			const itemsElList = $qsa('.items');
+			const unclick = itemsElList.find((item) => clicked_list.includes(item) === false);
+			const unclick_name = unclick?.textContent?.trim().replace(/\s/g, '') || '';
+			if (!unclick) {
+				break;
+			}
+			clicked_list.push(unclick);
+
+			const course_info = getDataList()
+				// slice 防止数据存在同名
+				.slice(i)
+				.filter((info) => ['父节点', '子节点'].includes(info.fileType))
+				.find((info) => `${info.levelName || ''}${info.name}`.replace(/\s/g, '') === unclick_name);
+			// 找不到过滤后的节点，说明此节点不是文件夹，防止点击到类似考试的节点。
+			if (!course_info) {
+				continue;
+			}
+			unclick.scrollIntoView({ behavior: 'smooth', block: 'center' });
+			unclick.click();
+			i++;
+			await $.sleep(3000);
 		}
 		modal?.remove();
 	}

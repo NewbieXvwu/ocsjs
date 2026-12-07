@@ -1,4 +1,4 @@
-import { $ui, Project, Script, $el, h, $$el, $message, $, $modal, MessageElement, $store, $gm } from 'easy-us';
+import { $ui, Project, Script, $qs, h, $qsa, $message, $, $modal, MessageElement, $store, $gm } from 'easy-us';
 import { RemotePage, OCSWorker } from '@ocsjs/core';
 import { CommonProject } from './common';
 import { definition, volume, restudy } from '../utils/configs';
@@ -9,7 +9,8 @@ import {
 	studyCenterConfigs,
 	stopTime,
 	switchMode,
-	skipStudyTimeWarnDialog
+	skipStudyTimeWarnDialog,
+	hikePlaybackRate
 } from '../utils/zhs.configs';
 import {
 	migrateZhsStudyConfigs,
@@ -103,7 +104,7 @@ class StudyVideoH5 implements ZHSProcessor {
 	}
 
 	getCourseName() {
-		return $el('.source-name')?.textContent || '无名称';
+		return $qs('.source-name')?.textContent || '无名称';
 	}
 
 	getChapterName(root: HTMLElement): string {
@@ -111,7 +112,7 @@ class StudyVideoH5 implements ZHSProcessor {
 	}
 
 	getNext(opts: { restudy: boolean }) {
-		const videoItems = Array.from(document.querySelectorAll<HTMLElement>('.clearfix.video'));
+		const videoItems = $qsa('.clearfix.video');
 		const current_index = videoItems.findIndex((item) => item.classList.contains('current_play'));
 		return videoItems.find((item, index) => {
 			const is_finish = !!item.querySelector('.time_icofinish');
@@ -124,7 +125,7 @@ class StudyVideoH5 implements ZHSProcessor {
 	}
 
 	getCurrentHandel() {
-		const videoItems = Array.from(document.querySelectorAll<HTMLElement>('.clearfix.video'));
+		const videoItems = $qsa('.clearfix.video');
 		return videoItems.find((item) => item.classList.contains('current_play'));
 	}
 
@@ -135,8 +136,8 @@ class StudyVideoH5 implements ZHSProcessor {
 			$msgwc.warn('找不到切换按钮、倍速切换功能将跳过');
 			return;
 		}
-		const controlsBar = $el('.controlsBar');
-		const sl = $el('.speedList');
+		const controlsBar = $qs('.controlsBar');
+		const sl = $qs('.speedList');
 		if (controlsBar && sl) {
 			controlsBar.style.display = 'block';
 			sl.style.display = 'block';
@@ -150,7 +151,7 @@ class StudyVideoH5 implements ZHSProcessor {
 			if (this.remotePage) {
 				await this.remotePage.click(selector);
 			} else {
-				document.querySelector<HTMLElement>(selector)?.click();
+				$qs(selector)?.click();
 			}
 		}
 	}
@@ -162,15 +163,15 @@ class StudyVideoH5 implements ZHSProcessor {
 			$msgwc.warn('找不到切换按钮、倍速切换功能将跳过');
 			return;
 		}
-		const controlsBar = $el('.controlsBar');
-		const dl = $el('.definiLines');
+		const controlsBar = $qs('.controlsBar');
+		const dl = $qs('.definiLines');
 
 		if (controlsBar && dl) {
 			controlsBar.style.display = 'block';
 			dl.style.display = 'block';
 			// :not(.active) ： 如果已经是激活状态则不点击
 			const selector = `.definiLines .${definition}:not(.active)`;
-			const el = document.querySelector<HTMLElement>(selector);
+			const el = $qs(selector);
 			if (el) {
 				if (this.remotePage) {
 					await this.remotePage.click(selector);
@@ -182,7 +183,7 @@ class StudyVideoH5 implements ZHSProcessor {
 	}
 
 	hasJob() {
-		return $$el('.clearfix.video')?.length > 0;
+		return $qsa('.clearfix.video')?.length > 0;
 	}
 
 	async hideDialog() {
@@ -190,7 +191,7 @@ class StudyVideoH5 implements ZHSProcessor {
 		await waitForElement('.el-dialog__wrapper', { timeout_seconds: 3 })
 			.then(() => {
 				/** 隐藏通知弹窗 */
-				$$el('.el-dialog__wrapper').forEach((dialog) => {
+				$qsa('.el-dialog__wrapper').forEach((dialog) => {
 					dialog.remove();
 				});
 			})
@@ -203,9 +204,9 @@ class StudyVideoH5 implements ZHSProcessor {
 	async handleTestDialog() {
 		this.dialogHandling = true;
 		const selector = '#playTopic-dialog .el-pager .number';
-		await waitForElement(() => document.querySelector<HTMLElement>(selector))
+		await waitForElement(() => $qs(selector))
 			.then(async () => {
-				const items = Array.from(document.querySelectorAll<HTMLElement>('#playTopic-dialog .el-pager .number'));
+				const items = $qsa('#playTopic-dialog .el-pager .number');
 				if (items.length) {
 					this.dialogHandling = true;
 					try {
@@ -215,7 +216,7 @@ class StudyVideoH5 implements ZHSProcessor {
 								await $.sleep(500);
 							}
 
-							const options = $$el('#playTopic-dialog ul .topic-item');
+							const options = $qsa('#playTopic-dialog ul .topic-item');
 							if (options.length !== 0) {
 								await waitForCaptcha();
 								// 最小化脚本窗口
@@ -228,7 +229,7 @@ class StudyVideoH5 implements ZHSProcessor {
 								if (this.remotePage) {
 									await this.remotePage.click(btn_selector);
 								} else {
-									$el(btn_selector)?.click();
+									$qs(btn_selector)?.click();
 								}
 
 								await $.sleep(1000);
@@ -240,7 +241,7 @@ class StudyVideoH5 implements ZHSProcessor {
 						if (this.remotePage) {
 							await this.remotePage.click(close_btn_selector);
 						} else {
-							$el(close_btn_selector)?.click();
+							$qs(close_btn_selector)?.click();
 						}
 					} catch (e) {
 						$msgwc.error('处理弹窗测验时报错：' + String(e));
@@ -273,7 +274,7 @@ class FusionCourseH5 extends StudyVideoH5 implements ZHSProcessor {
 
 	getChapterName(root: HTMLElement): string {
 		// AI 助教课有两种进度模式，一个是百分百，一个是必学项目进度条
-		const is_resource_box_mode = !!document.querySelector('.resource-box');
+		const is_resource_box_mode = !!$qs('.resource-box');
 		if (is_resource_box_mode) {
 			// 小节名称
 			const card_name = root.querySelector('.file-name');
@@ -286,12 +287,12 @@ class FusionCourseH5 extends StudyVideoH5 implements ZHSProcessor {
 
 	getNext(opts: { restudy: boolean }) {
 		// AI 助教课有两种进度模式，一个是百分百，一个是必学项目进度条
-		const is_resource_box_mode = !!document.querySelector('.resource-box');
+		const is_resource_box_mode = !!$qs('.resource-box');
 		if (is_resource_box_mode) {
 			// 检测小节
 
 			const getNextCard = () => {
-				const cards = Array.from(document.querySelectorAll('.resources-item'));
+				const cards = $qsa('.resources-item');
 
 				let target_el;
 				let start = false;
@@ -323,7 +324,7 @@ class FusionCourseH5 extends StudyVideoH5 implements ZHSProcessor {
 			}
 		}
 
-		let videoItems = Array.from(document.querySelectorAll<HTMLElement>('.clearfix.video')).filter((el) => {
+		let videoItems = $qsa('.clearfix.video').filter((el) => {
 			if (is_resource_box_mode) {
 				return !!el.querySelector('.resource-box');
 			}
@@ -374,7 +375,7 @@ class FusionCourseH5 extends StudyVideoH5 implements ZHSProcessor {
  */
 class StudyPlusH5 extends StudyVideoH5 implements ZHSProcessor {
 	getCourseName() {
-		return $el('.top-back-box > span:nth-child(2)')?.textContent?.match(/课程名称：(.+)/)?.[1] || '无名称';
+		return $qs('.top-back-box > span:nth-child(2)')?.textContent?.match(/课程名称：(.+)/)?.[1] || '无名称';
 	}
 
 	getChapterName(item: HTMLElement): string {
@@ -382,13 +383,11 @@ class StudyPlusH5 extends StudyVideoH5 implements ZHSProcessor {
 	}
 
 	hasJob() {
-		return $$el('.child-main')?.length > 0;
+		return $qsa('.child-main')?.length > 0;
 	}
 
 	getNext(opts: { restudy: boolean }) {
-		let videoItems = Array.from(document.querySelectorAll<HTMLElement>('.child-main')).filter((el) =>
-			el.parentElement?.querySelector('.child-time')
-		);
+		let videoItems = $qsa('.child-main').filter((el) => el.parentElement?.querySelector('.child-time'));
 		console.log(videoItems);
 		// 如果不是复习模式，则排除掉已经完成的任务
 		if (!opts.restudy) {
@@ -410,11 +409,11 @@ class StudyPlusH5 extends StudyVideoH5 implements ZHSProcessor {
 	}
 
 	async handleTestDialog(remotePage?: RemotePage) {
-		const question_box = $el('.ai-test-question-wrapper');
-		const done = $el('.ai-test-question-wrapper .done');
+		const question_box = $qs('.ai-test-question-wrapper');
+		const done = $qs('.ai-test-question-wrapper .done');
 		if (question_box) {
 			$message.info('正在关闭弹窗测验...（随机选择，不接入题库）');
-			const close_btn = $el('.close-box', question_box);
+			const close_btn = $qs(question_box, '.close-box');
 			if (done) {
 				if (close_btn) {
 					if (remotePage) {
@@ -424,7 +423,7 @@ class StudyPlusH5 extends StudyVideoH5 implements ZHSProcessor {
 					}
 				}
 			} else {
-				const options = $$el('.options .option', question_box);
+				const options = $qsa(question_box, '.options .option');
 				if (options.length !== 0) {
 					await waitForCaptcha();
 					// 最小化脚本窗口
@@ -441,7 +440,7 @@ class StudyPlusH5 extends StudyVideoH5 implements ZHSProcessor {
 					await $.sleep(1000);
 				}
 				await $.sleep(1000);
-				const submit_btn = $el('.submit-btn .submits');
+				const submit_btn = $qs('.submit-btn .submits');
 				if (submit_btn) {
 					if (remotePage) {
 						await remotePage.click(submit_btn);
@@ -474,7 +473,7 @@ class StudyPlusH5 extends StudyVideoH5 implements ZHSProcessor {
  */
 class WishdomH5 extends StudyVideoH5 implements ZHSProcessor {
 	getCourseName() {
-		return $el('.course-name')?.textContent?.match(/课程名称：(.+)/)?.[1] || '无名称';
+		return $qs('.course-name')?.textContent?.match(/课程名称：(.+)/)?.[1] || '无名称';
 	}
 
 	getChapterName(item: HTMLElement): string {
@@ -482,11 +481,11 @@ class WishdomH5 extends StudyVideoH5 implements ZHSProcessor {
 	}
 
 	hasJob() {
-		return $$el('.chapter-content .chapter-content-second')?.length > 0;
+		return $qsa('.chapter-content .chapter-content-second')?.length > 0;
 	}
 
 	getNext(opts: { restudy: boolean }) {
-		let jobs = Array.from(document.querySelectorAll<HTMLElement>('.chapter-content .chapter-item'));
+		let jobs = $qsa('.chapter-content .chapter-item');
 
 		jobs = jobs
 			.map((el) => {
@@ -521,10 +520,10 @@ class WishdomH5 extends StudyVideoH5 implements ZHSProcessor {
 
 	async handleTestDialog(remotePage?: RemotePage) {
 		this.dialogHandling = true;
-		await waitForElement(() => document.querySelector<HTMLElement>('.ai-class-exercise-dialog, .el-dialog'))
+		await waitForElement(() => $qs('.ai-class-exercise-dialog, .el-dialog'))
 			.then(async () => {
 				const close = async () => {
-					const close_btn = $el('.ai-class-exercise-dialog .header-icon');
+					const close_btn = $qs('.ai-class-exercise-dialog .header-icon');
 					if (close_btn) {
 						if (remotePage) {
 							await remotePage.hover('.ai-class-exercise-dialog .header-icon');
@@ -536,12 +535,12 @@ class WishdomH5 extends StudyVideoH5 implements ZHSProcessor {
 				};
 
 				// 已经提交的弹窗不回答，直接关闭
-				if (document.querySelector('.ai-class-exercise-dialog button.is-finish')) {
+				if ($qs('.ai-class-exercise-dialog button.is-finish')) {
 					await close();
 					return;
 				}
 
-				const options = $$el('.ques-list .item .option');
+				const options = $qsa('.ques-list .item .option');
 				if (options.length === 0) {
 					await close();
 					return;
@@ -566,7 +565,7 @@ class WishdomH5 extends StudyVideoH5 implements ZHSProcessor {
 				}
 				await $.sleep(1000);
 
-				const submit_btn = $el('.ai-class-exercise-dialog .el-dialog__footer .el-button.btn');
+				const submit_btn = $qs('.ai-class-exercise-dialog .el-dialog__footer .el-button.btn');
 				if (submit_btn) {
 					if (remotePage) {
 						await remotePage.hover('.ai-class-exercise-dialog .el-dialog__footer .el-button.btn');
@@ -580,8 +579,8 @@ class WishdomH5 extends StudyVideoH5 implements ZHSProcessor {
 
 				// 如果无法关闭弹窗，后续版本只能强制删除
 				// await $.sleep(1000);
-				// document.querySelector('.components-box.has-compoent')?.remove();
-				// document.querySelector('.transparent-mask')?.remove();
+				// $qs('.components-box.has-compoent')?.remove();
+				// $qs('.transparent-mask')?.remove();
 				$message.info('弹窗测验已关闭');
 			})
 			.catch(() => {})
@@ -610,13 +609,11 @@ class Hike extends StudyVideoH5 implements ZHSProcessor {
 	}
 
 	hasJob() {
-		return document.querySelectorAll('.source-icon')?.length > 0;
+		return $qsa('.source-icon').length > 0;
 	}
 
 	getNext(opts: { restudy: boolean }) {
-		let jobs = Array.from(document.querySelectorAll<HTMLElement>('.source-icon')).map(
-			(el) => el.parentElement?.parentElement as HTMLElement
-		);
+		let jobs = $qsa('.source-icon').map((el) => el.parentElement?.parentElement as HTMLElement);
 		console.log(jobs);
 		// 如果不是复习模式，则排除掉已经完成的任务
 		if (!opts.restudy) {
@@ -640,26 +637,34 @@ class Hike extends StudyVideoH5 implements ZHSProcessor {
 
 class HikeV2 extends StudyVideoH5 implements ZHSProcessor {
 	getCourseName() {
-		return document.querySelector('.header-title-wrap')?.textContent || '无名称';
+		return $qs('.header-title-wrap')?.textContent || '无名称';
 	}
 
 	getChapterName(): string {
-		return document.querySelector('.el-tree-node.is-current .file-name')?.textContent || '未知章节';
+		return $qs('.el-tree-node.is-current .file-name')?.textContent || '未知章节';
 	}
 
 	hasJob() {
-		return document.querySelectorAll('.el-tree-node')?.length > 0;
+		return $qsa('.el-tree-node').length > 0;
+	}
+
+	getJobs() {
+		return $qsa('.el-tree-node').filter((e) => e.querySelector('.el-tree-node__children')?.children.length === 0);
 	}
 
 	getNext(opts: { restudy: boolean }) {
-		const jobs = Array.from(document.querySelectorAll<HTMLElement>('.el-tree-node')).filter(
-			(e) => e.querySelector('.el-tree-node__children')?.children.length === 0
-		);
+		const jobs = this.getJobs();
 		const current_index = jobs.findIndex((job) => job.classList.contains('is-current'));
 		return jobs.find((job, i) => {
 			const is_finish = job.querySelector('label.success');
-			return i > current_index && (opts.restudy || is_finish);
+			return i > current_index && (opts.restudy || !is_finish);
 		});
+	}
+
+	override getCurrentHandel(): HTMLElement | undefined {
+		const jobs = this.getJobs();
+		const current_index = jobs.findIndex((job) => job.classList.contains('is-current'));
+		return jobs[current_index];
 	}
 }
 
@@ -748,7 +753,7 @@ export const ZHSProject = Project.create({
 						$ui.button('⏰检测是否需要规律学习', {}, (btn) => {
 							btn.style.marginRight = '12px';
 							btn.onclick = () => {
-								const href = document.querySelector('[href*=stuLearnReportNew]')?.getAttribute('href') || '';
+								const href = $qs('[href*=stuLearnReportNew]')?.getAttribute('href') || '';
 								if (href) {
 									$modal.alert({
 										title: '规律学习检测',
@@ -1011,7 +1016,7 @@ export const ZHSProject = Project.create({
 
 				setInterval(async () => {
 					// 删除遮罩层
-					$$el('.v-modal,.mask').forEach((modal) => {
+					$qsa('.v-modal,.mask').forEach((modal) => {
 						modal.remove();
 					});
 					// 定时显示进度条，防止消失
@@ -1024,7 +1029,7 @@ export const ZHSProject = Project.create({
 
 				const study = async () => {
 					// 适配AI助教课程PPT跳过
-					if (type === 'AI课程' && document.querySelector('.preview-warp .doc-box,.preview-warp .ppt-box')) {
+					if (type === 'AI课程' && $qs('.preview-warp .doc-box,.preview-warp .ppt-box')) {
 						$message.info({ content: '检测到PPT资源，即将跳过...' });
 						await $.sleep(2000);
 						return;
@@ -1273,17 +1278,17 @@ export const ZHSProject = Project.create({
 						}
 						const processor = new StudyVideoH5();
 
-						const getInfos = () => Array.from(document.querySelectorAll<HTMLElement>('.section-item-collapse-info'));
+						const getInfos = () => $qsa('.section-item-collapse-info');
 						const getChapterName = () =>
-							(document.querySelector('.point-title-text')?.textContent || '未知章节') +
+							($qs('.point-title-text')?.textContent || '未知章节') +
 							'-' +
-							(document.querySelector('[class*="card-container"].active .video-title')?.textContent || '未知小节');
+							($qs('[class*="card-container"].active .video-title')?.textContent || '未知小节');
 
 						// 需点击的任务点，其他是是外部链接或者未知任务点
 						const include_jobs = ['video', 'book', /** 一般是PPT */ 'other', /** 一般是文档 */ 'text'];
 
 						const getNextJob = () => {
-							const cards = Array.from(document.querySelectorAll('[class*="card-container"]'));
+							const cards = $qsa('[class*="card-container"]');
 
 							// 如果没有正在选中的章节，证明第一个就是外链模式，此时默认点击第一个
 							if (cards.some((card) => card.classList.contains('active')) === false) {
@@ -1423,7 +1428,7 @@ export const ZHSProject = Project.create({
 							};
 
 							try {
-								const wrapper = document.querySelector<HTMLElement>('.video-player-wrapper');
+								const wrapper = $qs('.video-player-wrapper');
 								if (!wrapper || wrapper.style.display === 'none') {
 									throw new Error('视频加载失败');
 								}
@@ -1574,7 +1579,7 @@ export const ZHSProject = Project.create({
 						await waitForElement('.question-area-content');
 
 						// 考完后的试卷预览
-						if (document.querySelector('[mode="REVIEW_MODE"]')) {
+						if ($qs('[mode="REVIEW_MODE"]')) {
 							$message.info('当前试卷状态已完成、脚本将停止运行。');
 							return;
 						}
@@ -1623,7 +1628,7 @@ export const ZHSProject = Project.create({
 				});
 
 				const nextElement = () => {
-					const list = document.querySelectorAll<HTMLElement>('.file-item');
+					const list = $qsa('.file-item');
 
 					let passActive = false;
 					for (let index = 0; index < list.length; index++) {
@@ -1653,8 +1658,8 @@ export const ZHSProject = Project.create({
 					if (next) {
 						clearInterval(interval);
 
-						if (document.querySelector('#mediaPlayer')) {
-							document.querySelector('.file-item.active')?.scrollIntoView();
+						if ($qs('#mediaPlayer')) {
+							$qs('.file-item.active')?.scrollIntoView();
 							const name = next.querySelector('#sourceTit')?.textContent || '未知视频';
 							$message.info('正在学习：' + name);
 							watchXnk({ volume: this.cfg.volume }, () => {
@@ -1757,7 +1762,7 @@ export const ZHSProject = Project.create({
 				});
 
 				const next = async () => {
-					const hidden = $el('.chapter-wrapper.hidden');
+					const hidden = $qs('.chapter-wrapper.hidden');
 					if (hidden) {
 						if (processor.remotePage) {
 							await processor.remotePage.click('.collapse-box');
@@ -1767,7 +1772,7 @@ export const ZHSProject = Project.create({
 					}
 
 					// 全部章节下拉展开
-					document.querySelectorAll<HTMLElement>('.el-collapse-item__wrap').forEach((e) => (e.style.display = ''));
+					$qsa('.el-collapse-item__wrap').forEach((e) => (e.style.display = ''));
 					await $.sleep(200);
 
 					const nextJob = processor.getNext({ restudy: this.cfg.restudy });
@@ -1796,7 +1801,7 @@ export const ZHSProject = Project.create({
 				const closeMasteryLevelDialog = () => {
 					return new Promise<void>((resolve, reject) => {
 						const check = () => {
-							if (document.querySelector('.masterylevel-body')) {
+							if ($qs('.masterylevel-body')) {
 								processor.remotePage?.click('.header-box .close-box');
 								$message.info('掌握度页面已关闭，即将继续学习！');
 							}
@@ -1807,17 +1812,13 @@ export const ZHSProject = Project.create({
 				};
 
 				const hasStudyTimeWarnDialog = () => {
-					return !!Array.from(document.querySelectorAll('.el-overlay .content')).find((el) =>
-						el.textContent?.includes('保持良好的学习习惯')
-					);
+					return !!$qsa('.el-overlay .content').find((el) => el.textContent?.includes('保持良好的学习习惯'));
 				};
 
 				const closeStudyTimeWarnDialog = () => {
 					return new Promise<void>((resolve, reject) => {
 						const interval = setInterval(() => {
-							const dialog = Array.from(document.querySelectorAll('.el-overlay')).find((el) =>
-								el.textContent?.includes('保持良好的学习习惯')
-							);
+							const dialog = $qsa('.el-overlay').find((el) => el.textContent?.includes('保持良好的学习习惯'));
 							if (dialog) {
 								const btn = dialog.querySelector('.el-dialog__header img');
 								if (btn) processor.remotePage?.click(btn);
@@ -1837,7 +1838,7 @@ export const ZHSProject = Project.create({
 				const waitForMasteryLevelDialogClose = async () => {
 					return new Promise<void>((resolve, reject) => {
 						const check = () => {
-							if (!document.querySelector('.masterylevel-body')) {
+							if (!$qs('.masterylevel-body')) {
 								resolve();
 							} else {
 								setTimeout(check, 200);
@@ -1850,7 +1851,7 @@ export const ZHSProject = Project.create({
 				const waitForLoad = () => {
 					return new Promise<void>((resolve, reject) => {
 						const check = () => {
-							if (document.querySelector('.video-play')) {
+							if ($qs('.video-play')) {
 								resolve();
 							} else {
 								setTimeout(check, 1000);
@@ -1976,9 +1977,7 @@ export const ZHSProject = Project.create({
 
 					$message.info('开始播放');
 					playMedia(() => video?.play()).then(() => {
-						const current = document.querySelector<HTMLElement>(
-							'.chapter-item.current , .chapter-content-second.current'
-						);
+						const current = $qs('.chapter-item.current , .chapter-content-second.current');
 						const cn = current ? processor.getChapterName(current) : '未知章节';
 						$message.info({ content: '正在学习：' + cn });
 						$console.log('正在学习：' + cn);
@@ -2048,7 +2047,7 @@ export const ZHSProject = Project.create({
 					processor.switchLine(curr);
 				});
 
-				const getChapterName = () => document.querySelector('.active-file')?.textContent?.trim() || '未知章节';
+				const getChapterName = () => $qs('.active-file')?.textContent?.trim() || '未知章节';
 
 				const next = async () => {
 					const nextJob = processor.getNext({ restudy: this.cfg.restudy });
@@ -2117,7 +2116,7 @@ export const ZHSProject = Project.create({
 				const doWork = async () => {
 					await waitForCaptcha();
 
-					if (!document.querySelector('.active-file')?.parentElement?.parentElement?.querySelector('.icon-movie')) {
+					if (!$qs('.active-file')?.parentElement?.parentElement?.querySelector('.icon-movie')) {
 						$message.warn('当前章节不支持学习，即将跳转下一节');
 						await $.sleep(3000);
 						await next();
@@ -2218,6 +2217,7 @@ export const ZHSProject = Project.create({
 			],
 			namespace: zhsStudyNamespace,
 			configs: {
+				hikePlaybackRate,
 				restudy: restudy,
 				reloadWhenError,
 				volume: volume
@@ -2245,7 +2245,7 @@ export const ZHSProject = Project.create({
 
 				const next = async () => {
 					// 打开章节列表
-					document.querySelector('.drawer-panel')?.classList.add('active');
+					$qs('.drawer-panel')?.classList.add('active');
 					await $.sleep(1000);
 
 					const nextJob = processor.getNext({ restudy: this.cfg.restudy });
@@ -2310,10 +2310,7 @@ export const ZHSProject = Project.create({
 				const doJob = async () => {
 					await waitForCaptcha();
 
-					const [isTopVideoJob, isIframeVideoJob] = [
-						document.querySelector('.video-js'),
-						document.querySelector('#previewIframe')
-					];
+					const [isTopVideoJob, isIframeVideoJob] = [$qs('.video-js'), $qs('#previewIframe')];
 
 					if (!isTopVideoJob && !isIframeVideoJob) {
 						$message.warn('当前章节不支持学习，即将跳转下一节');
@@ -2325,18 +2322,21 @@ export const ZHSProject = Project.create({
 					if (isIframeVideoJob) {
 						try {
 							const duration = await waitFor(() => $store.get('hikev2_polymas_video_duration'), {
-								timeout_seconds: 1000 * 10,
+								timeout_seconds: 10,
 								timeout_message: '等待视频时长信息超时'
 							});
 							await waitFor(() => $store.get('hikev2_polymas_video') === 'end', {
-								timeout_seconds: parseFloat(duration || '3') * 1000,
+								timeout_seconds: parseFloat(duration || '3') + 3,
 								timeout_message: '等待视频播放完成超时'
 							});
 						} catch (e) {
 							// waitFor 超时现在会抛异常：播放状态信号可能丢失，不能直接卡住，提示后继续跳转下一节
 							$message.warn('视频播放状态等待超时，直接跳转下一节（' + String(e) + '）');
 						}
+						await $.sleep(3000);
+						// 再次点击右侧当前小节，更新完整状态，防止下一章被锁无法切换
 						$message.info('即将自动跳转下一节');
+						processor.getCurrentHandel()?.click();
 						await $.sleep(3000);
 						await next();
 					} else if (isTopVideoJob) {
@@ -2417,9 +2417,31 @@ export const ZHSProject = Project.create({
 			async oncomplete(...args) {
 				$store.set('hikev2_polymas_video', '');
 				$store.set('hikev2_polymas_video_duration', '');
+
+				const changePlaybackRate = async (val: string) => {
+					const getRateMenu = () => $qs('.media-preview__rate-menu');
+					if (getRateMenu() === null) {
+						$qs('[title="切换倍速"]')?.click();
+					}
+					await $.sleep(1000);
+					getRateMenu();
+					if (getRateMenu() === null) {
+						$message.warn('当前视频不支持倍速！');
+						return;
+					}
+					const btn = $qsa('.media-preview__rate-menu [class="pl-button"]').find((el) =>
+						el.textContent?.trim().includes(String(val))
+					);
+					btn?.click();
+				};
+
+				ZHSProject.scripts.hike_v2.onConfigChange('hikePlaybackRate', async (curr) => {
+					changePlaybackRate(curr);
+				});
+
 				waitForMedia()
-					.then((media) => {
-						watch(
+					.then(async (media) => {
+						await watch(
 							{
 								switchLine() {},
 								switchPlaybackRate() {},
@@ -2429,6 +2451,7 @@ export const ZHSProject = Project.create({
 							{
 								onplay() {
 									$store.set('hikev2_polymas_video_duration', media.duration.toString());
+									changePlaybackRate(ZHSProject.scripts.hike_v2.cfg.hikePlaybackRate);
 								},
 								onreplay() {
 									location.reload();
@@ -2504,14 +2527,12 @@ export const ZHSProject = Project.create({
 				await waitFor(
 					async () => {
 						await $.sleep(1000);
-						const items = Array.from(document.querySelectorAll('.question-item'));
+						const items = $qsa('.question-item');
 						items.at(-1)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 						await $.sleep(items.length * 100);
 						items.at(0)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 						await $.sleep(items.length * 100);
-						return Array.from(document.querySelectorAll('.question-item')).every(
-							(e) => !e.textContent?.includes('公式加载中')
-						);
+						return $qsa('.question-item').every((e) => !e.textContent?.includes('公式加载中'));
 					},
 					{ timeout_seconds: 60 * 3, timeout_message: '界面公式加载失败，请刷新界面尝试' }
 				);
@@ -2649,7 +2670,7 @@ function checkForCaptcha(update: (hasCaptcha: boolean) => void) {
 	let modal: ModalHandle | undefined;
 	let notified = false;
 	return setInterval(() => {
-		if ($el('.yidun_popup')) {
+		if ($qs('.yidun_popup')) {
 			update(true);
 			// 如果弹窗不存在，则显示（接入全局队列，与其他弹窗互斥展示，排队中/已关闭时不重复弹出）
 			if (modal === undefined) {
@@ -2700,7 +2721,7 @@ function waitForCaptcha(): void | Promise<void> {
 }
 
 function getPopupCaptcha() {
-	return document.querySelector('.yidun_popup');
+	return $qs('.yidun_popup');
 }
 
 /**
@@ -2857,10 +2878,10 @@ function gxkWorkAndExam(
 				await waitForCaptcha();
 				await $.sleep(2000);
 				// 跳转到该题目，防止用户在保存时切换题目
-				document.querySelectorAll<HTMLElement>('.answerCard_list ul li').item(index)?.click();
+				$qsa('.answerCard_list ul li')[index]?.click();
 				await $.sleep(200);
 				// 下一页
-				const next = $el('div.examPaper_box > div.switch-btn-box > button:nth-child(2)');
+				const next = $qs('div.examPaper_box > div.switch-btn-box > button:nth-child(2)');
 				if (next) {
 					next.click();
 				} else {
@@ -2961,7 +2982,7 @@ function xnkWork({ answererWrappers, period, thread, answerSeparators }: CommonW
 		}
 	});
 
-	const getBtn = () => document.querySelector('span.Topicswitchingbtn:nth-child(2)') as HTMLElement;
+	const getBtn = () => $qs('span.Topicswitchingbtn:nth-child(2)');
 	let next = getBtn();
 
 	(async () => {
@@ -3089,12 +3110,12 @@ function smartWork(
 		}
 	});
 
-	const getNextBtn = () => document.querySelector<HTMLElement>('.next-topic.next-t');
+	const getNextBtn = () => $qs('.next-topic.next-t');
 	let next = null as HTMLElement | null;
 
 	(async () => {
 		// 从第一题开始
-		const first = document.querySelector<HTMLElement>('[role="treeitem"] .font-sec-style-node');
+		const first = $qs('[role="treeitem"] .font-sec-style-node');
 		if (first) {
 			if (remotePage) await remotePage.click(first);
 			else first.click();
@@ -3234,15 +3255,12 @@ function smartExam(
 		}
 	});
 
-	const getNextBtn = () =>
-		Array.from(document.querySelectorAll('button')).find((btn) =>
-			btn.textContent?.includes('下一题')
-		) as HTMLElement | null;
+	const getNextBtn = () => $qsa('button').find((btn) => btn.textContent?.includes('下一题')) as HTMLElement | null;
 	let next = null as HTMLElement | null;
 
 	(async () => {
 		// 从第一题开始
-		const first = document.querySelector<HTMLElement>('.grid.grid-cols-7 > button');
+		const first = $qs('.grid.grid-cols-7 > button');
 		if (first) {
 			if (remotePage) await remotePage.click(first);
 			else first.click();
@@ -3494,13 +3512,13 @@ function hikeWork(
 		}
 	});
 
-	const getNextBtn = () => document.querySelector<HTMLElement>('.check_btn:not(.is-disabled)');
+	const getNextBtn = () => $qs('.check_btn:not(.is-disabled)');
 	let next = getNextBtn();
 	let count = 0;
 
 	(async () => {
 		// 从第一题开始
-		const first = document.querySelector<HTMLElement>('.card_ul .card_li');
+		const first = $qs('.card_ul .card_li');
 		if (first) {
 			if (remotePage) await remotePage.click(first);
 			else first.click();
@@ -3663,7 +3681,7 @@ function autoStop(stopTime: string) {
 			} else {
 				clearInterval(state.study.stopInterval);
 				state.study.stop = true;
-				$el<HTMLVideoElement>('video')?.pause();
+				$qs<HTMLVideoElement>('video')?.pause();
 				$modal.alert({ content: '脚本暂停，已获得今日平时分，如需继续观看，请刷新页面。' });
 			}
 		}, 1000);
@@ -3707,7 +3725,7 @@ function adjustViewportScale() {
 }
 /** 固定视频进度 */
 function fixProcessBar() {
-	const bar = document.querySelector<HTMLElement>('.controlsBar');
+	const bar = $qs('.controlsBar');
 	if (bar) {
 		bar.style.display = 'block';
 		// 适配 wisdomh5
@@ -3717,7 +3735,7 @@ function fixProcessBar() {
 }
 
 function closeDialogRead() {
-	const div = document.querySelector<HTMLElement>('.dialog-read');
+	const div = $qs('.dialog-read');
 	if (div) {
 		div.style.display = 'none';
 	}
